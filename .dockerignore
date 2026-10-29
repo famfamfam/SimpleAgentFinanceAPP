@@ -1,0 +1,10 @@
+.git
+docs
+data
+tmp
+.cache
+.env
+.env.*
+node_modules
+test-results
+playwright-report

@@ -1,0 +1,453 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math/big"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/xuri/excelize/v2"
+)
+
+var expenseHeaders = []string{"Дата и время", "Категория", "Счет", "Сумма в валюте учета", "Валюта учета", "Сумма в валюте счета", "Валюта счета", "Сумма операции в валюте операции", "Валюта операции", "Теги", "Комментарий"}
+var transferHeaders = []string{"Дата и время", "Исходящий счет", "Входящий счет", "Сумма в исходящей валюте счета", "Валюта исходящего счета", "Сумма во входящей валюте счета", "Валюта входящего счета", "Комментарий"}
+
+type ImportProposal struct {
+	ID            string    `json:"id"`
+	Commands      []Command `json:"commands"`
+	Entries       []Entry   `json:"entries"`
+	Duplicates    []string  `json:"duplicates"`
+	Errors        []string  `json:"errors"`
+	Applied       bool      `json:"applied"`
+	NewAccounts   int       `json:"newAccounts"`
+	NewCategories int       `json:"newCategories"`
+}
+
+func decimalCell(s string) (string, error) {
+	r, ok := new(big.Rat).SetString(strings.TrimSpace(s))
+	if !ok {
+		return "", fmt.Errorf("неверная сумма")
+	}
+	r.Mul(r, big.NewRat(100, 1))
+	if !r.IsInt() || !r.Num().IsInt64() {
+		return "", fmt.Errorf("сумма должна иметь не больше двух знаков")
+	}
+	value := moneyString(r.Num().Int64())
+	if _, err := money(value); err != nil {
+		return "", err
+	}
+	return value, nil
+}
+func importDate(s string, date1904 bool) (string, string, error) {
+	if n, err := strconv.ParseFloat(s, 64); err == nil {
+		t, err := excelize.ExcelDateToTime(n, date1904)
+		if err != nil {
+			return "", "", err
+		}
+		clock := ""
+		if t.Hour() != 0 || t.Minute() != 0 {
+			clock = t.Format("15:04")
+		}
+		return t.Format("2006-01-02"), clock, nil
+	}
+	for _, format := range []string{"2006-01-02", "2006-01-02 15:04:05", "2006-01-02 15:04", "02.01.2006", "02.01.2006 15:04", "02.01.2006 15:04:05"} {
+		if t, err := time.Parse(format, s); err == nil {
+			clock := ""
+			if strings.Contains(format, "15:04") {
+				clock = t.Format("15:04")
+			}
+			return t.Format("2006-01-02"), clock, nil
+		}
+	}
+	return "", "", fmt.Errorf("неверная дата")
+}
+func entrySignature(e Entry) string {
+	return strings.Join([]string{e.Kind, e.Amount, e.AccountID, e.ToAccountID, e.CategoryID, e.Date, e.Time, e.Note, e.Tags}, "\x00")
+}
+func parseXLSX(data []byte, state State) (ImportProposal, error) {
+	p := ImportProposal{ID: newID(), Commands: []Command{}, Entries: []Entry{}, Duplicates: []string{}, Errors: []string{}}
+	f, err := excelize.OpenReader(bytes.NewReader(data), excelize.Options{UnzipSizeLimit: 100 << 20, UnzipXMLSizeLimit: 10 << 20, RawCellValue: true})
+	if err != nil {
+		return p, bad("Не удалось открыть XLSX. Проверьте формат и размер файла")
+	}
+	defer f.Close()
+	props, err := f.GetWorkbookProps()
+	if err != nil {
+		return p, err
+	}
+	date1904 := props.Date1904 != nil && *props.Date1904
+	names := f.GetSheetList()
+	if len(names) != 3 || !slices.Contains(names, "Расходы") || !slices.Contains(names, "Доходы") || !slices.Contains(names, "Переводы") {
+		return p, bad("Ожидаются листы Расходы, Доходы, Переводы")
+	}
+	existing := map[string]int{}
+	for _, e := range state.Entries {
+		if !e.Deleted {
+			existing[entrySignature(e)]++
+		}
+	}
+	account := func(name string) (string, error) {
+		name = strings.TrimSpace(name)
+		if !validName(name) {
+			return "", fmt.Errorf("не указан счет")
+		}
+		for _, x := range state.Accounts {
+			if !x.Deleted && strings.EqualFold(strings.TrimSpace(x.Name), name) {
+				return x.ID, nil
+			}
+		}
+		x := Account{ID: newID(), Name: name, Opening: "0.00"}
+		state.Accounts = append(state.Accounts, x)
+		p.Commands = append(p.Commands, Command{ID: newID(), Entity: "account", Data: jsonBytes(x)})
+		p.NewAccounts++
+		return x.ID, nil
+	}
+	category := func(name, kind string) (string, error) {
+		name = strings.TrimSpace(name)
+		if !validName(name) {
+			return "", fmt.Errorf("не указана категория")
+		}
+		for _, x := range state.Categories {
+			if !x.Deleted && x.Kind == kind && strings.EqualFold(strings.TrimSpace(x.Name), name) {
+				return x.ID, nil
+			}
+		}
+		x := Category{ID: newID(), Name: name, Kind: kind, Color: "#5b8b67", Icon: "dots"}
+		state.Categories = append(state.Categories, x)
+		p.Commands = append(p.Commands, Command{ID: newID(), Entity: "category", Data: jsonBytes(x)})
+		p.NewCategories++
+		return x.ID, nil
+	}
+	total := 0
+	for _, sheet := range []string{"Расходы", "Доходы", "Переводы"} {
+		rows, err := f.GetRows(sheet, excelize.Options{RawCellValue: true})
+		if err != nil {
+			return p, err
+		}
+		headers := expenseHeaders
+		if sheet == "Переводы" {
+			headers = transferHeaders
+		}
+		if len(rows) < 2 || len(rows[1]) != len(headers) || !slices.Equal(rows[1], headers) {
+			return p, bad("Не совпадают заголовки листа " + sheet)
+		}
+		for index, row := range rows[2:] {
+			total++
+			if total > 50000 {
+				return p, bad("Не больше 50 тысяч строк")
+			}
+			if strings.TrimSpace(strings.Join(row, "")) == "" {
+				continue
+			}
+			rowNumber := index + 3
+			rowError := func(e error) {
+				if len(p.Errors) < 100 {
+					p.Errors = append(p.Errors, fmt.Sprintf("%s, строка %d: %s", sheet, rowNumber, e))
+				}
+			}
+			values := make([]string, len(headers))
+			copy(values, row)
+			hasFormula := false
+			for col := range headers {
+				cell, _ := excelize.CoordinatesToCellName(col+1, rowNumber)
+				formula, err := f.GetCellFormula(sheet, cell)
+				if err != nil {
+					return p, err
+				}
+				if formula != "" {
+					hasFormula = true
+					break
+				}
+			}
+			if hasFormula {
+				rowError(fmt.Errorf("формулы не поддерживаются"))
+				continue
+			}
+			e := Entry{ID: newID(), Kind: "expense"}
+			if sheet == "Доходы" {
+				e.Kind = "income"
+			}
+			if sheet == "Переводы" {
+				e.Kind = "transfer"
+			}
+			e.Date, e.Time, err = importDate(values[0], date1904)
+			if err != nil {
+				rowError(err)
+				continue
+			}
+			e.Amount, err = decimalCell(values[3])
+			if err != nil {
+				rowError(err)
+				continue
+			}
+			second, err := decimalCell(values[5])
+			if err != nil || second != e.Amount || values[4] != "RUB" || values[6] != "RUB" {
+				rowError(fmt.Errorf("поддерживаются одинаковые суммы в RUB"))
+				continue
+			}
+			if e.Kind == "transfer" {
+				e.AccountID, err = account(values[1])
+				if err == nil {
+					e.ToAccountID, err = account(values[2])
+				}
+				e.Note = values[7]
+			} else {
+				e.CategoryID, err = category(values[1], e.Kind)
+				if err == nil {
+					e.AccountID, err = account(values[2])
+				}
+				e.Note = values[10]
+				e.Tags = values[9]
+				if values[7] != "" || values[8] != "" {
+					original, parseErr := decimalCell(values[7])
+					if parseErr != nil || values[8] != "RUB" || original != e.Amount {
+						rowError(fmt.Errorf("неподдерживаемая валюта/сумма операции"))
+						continue
+					}
+					e.Original = true
+				}
+			}
+			if err != nil {
+				rowError(err)
+				continue
+			}
+			if err = state.validateEntry(e); err != nil {
+				rowError(err)
+				continue
+			}
+			sig := entrySignature(e)
+			if existing[sig] > 0 {
+				p.Duplicates = append(p.Duplicates, e.ID)
+				existing[sig]--
+			}
+			p.Entries = append(p.Entries, e)
+		}
+	}
+	for _, e := range p.Entries {
+		p.Commands = append(p.Commands, Command{ID: newID(), Entity: "entry", Data: jsonBytes(e)})
+	}
+	return p, nil
+}
+func (a *App) importPreview(w http.ResponseWriter, r *http.Request) error {
+	u, err := a.user(r)
+	if err != nil {
+		return err
+	}
+	book := r.PathValue("book")
+	s, err := a.snapshot(r.Context(), u.ID, book)
+	if err != nil {
+		return err
+	}
+	data, err := io.ReadAll(io.LimitReader(r.Body, (10<<20)+1))
+	if err != nil || len(data) > 10<<20 {
+		return bad("Файл должен быть не больше 10 MiB")
+	}
+	fingerprint := hash(string(data))
+	var existing []byte
+	var applied bool
+	err = a.db.QueryRow(r.Context(), `SELECT proposal,applied FROM imports WHERE book_id=$1 AND file_hash=$2`, book, fingerprint).Scan(&existing, &applied)
+	if err == nil {
+		var p ImportProposal
+		if err = json.Unmarshal(existing, &p); err != nil {
+			return err
+		}
+		p.Applied = applied
+		respond(w, p)
+		return nil
+	}
+	p, err := parseXLSX(data, s.State)
+	if err != nil {
+		return err
+	}
+	_, err = a.db.Exec(r.Context(), `INSERT INTO imports(id,book_id,user_id,file_hash,proposal) VALUES($1,$2,$3,$4,$5)`, p.ID, book, u.ID, fingerprint, jsonBytes(p))
+	if err != nil {
+		return err
+	}
+	respond(w, p)
+	return nil
+}
+func (a *App) importApply(w http.ResponseWriter, r *http.Request) error {
+	u, err := a.user(r)
+	if err != nil {
+		return err
+	}
+	book := r.PathValue("book")
+	if _, err = a.access(r.Context(), u.ID, book); err != nil {
+		return err
+	}
+	var in struct {
+		IncludeDuplicates []string `json:"includeDuplicates"`
+	}
+	if err = body(r, &in); err != nil {
+		return err
+	}
+	tx, err := a.db.Begin(r.Context())
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(r.Context())
+	var raw []byte
+	var applied bool
+	if err = tx.QueryRow(r.Context(), `SELECT proposal,applied FROM imports WHERE id=$1 AND book_id=$2 FOR UPDATE`, r.PathValue("id"), book).Scan(&raw, &applied); err != nil {
+		return bad("Предпросмотр не найден")
+	}
+	if applied {
+		respond(w, map[string]bool{"alreadyApplied": true})
+		return nil
+	}
+	var p ImportProposal
+	if err = json.Unmarshal(raw, &p); err != nil {
+		return err
+	}
+	if len(p.Errors) > 0 {
+		return bad("Сначала исправьте ошибки файла")
+	}
+	commands := []Command{}
+	for _, c := range p.Commands {
+		if c.Entity == "entry" {
+			var e Entry
+			json.Unmarshal(c.Data, &e)
+			if slices.Contains(p.Duplicates, e.ID) && !slices.Contains(in.IncludeDuplicates, e.ID) {
+				continue
+			}
+		}
+		commands = append(commands, c)
+	}
+	out, err := a.applyInTx(r.Context(), tx, u.ID, book, commands, true)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(r.Context(), `UPDATE imports SET applied=true WHERE id=$1`, p.ID)
+	if err != nil {
+		return err
+	}
+	if err = tx.Commit(r.Context()); err != nil {
+		return err
+	}
+	respond(w, map[string]any{"imported": len(commands) - p.NewAccounts - p.NewCategories, "revision": out.Revision})
+	return nil
+}
+func writeXLSX(state State) ([]byte, error) {
+	f := excelize.NewFile()
+	defer f.Close()
+	f.SetSheetName("Sheet1", "Расходы")
+	f.NewSheet("Доходы")
+	f.NewSheet("Переводы")
+	dateStyle, _ := f.NewStyle(&excelize.Style{NumFmt: 14})
+	timeStyle, _ := f.NewStyle(&excelize.Style{NumFmt: 22})
+	moneyStyle, _ := f.NewStyle(&excelize.Style{NumFmt: 2})
+	headStyle, _ := f.NewStyle(&excelize.Style{Font: &excelize.Font{Bold: true}})
+	rows := map[string]int{"Расходы": 3, "Доходы": 3, "Переводы": 3}
+	for _, sheet := range []string{"Расходы", "Доходы", "Переводы"} {
+		headers := expenseHeaders
+		end := "J"
+		if sheet == "Переводы" {
+			headers = transferHeaders
+			end = "H"
+		}
+		title := "Список " + map[string]string{"Расходы": "расходов", "Доходы": "доходов", "Переводы": "переводов"}[sheet]
+		f.SetCellStr(sheet, "A1", title)
+		f.MergeCell(sheet, "A1", end+"1")
+		for i, h := range headers {
+			cell, _ := excelize.CoordinatesToCellName(i+1, 2)
+			f.SetCellStr(sheet, cell, h)
+		}
+		f.SetCellStyle(sheet, "A1", "K2", headStyle)
+		f.SetColWidth(sheet, "A", "K", 23)
+		f.SetPanes(sheet, &excelize.Panes{Freeze: true, YSplit: 2, TopLeftCell: "A3"})
+	}
+	nameAccount := func(id string) string {
+		for _, x := range state.Accounts {
+			if x.ID == id {
+				return x.Name
+			}
+		}
+		return ""
+	}
+	nameCategory := func(id string) string {
+		for _, x := range state.Categories {
+			if x.ID == id {
+				return x.Name
+			}
+		}
+		return ""
+	}
+	for _, e := range state.Entries {
+		if e.Deleted {
+			continue
+		}
+		sheet := "Расходы"
+		if e.Kind == "income" {
+			sheet = "Доходы"
+		}
+		if e.Kind == "transfer" {
+			sheet = "Переводы"
+		}
+		row := rows[sheet]
+		rows[sheet]++
+		date, _ := time.Parse("2006-01-02", e.Date)
+		style := dateStyle
+		if e.Time != "" {
+			date, _ = time.Parse("2006-01-02 15:04", e.Date+" "+e.Time)
+			style = timeStyle
+		}
+		cell := "A" + strconv.Itoa(row)
+		if err := f.SetCellValue(sheet, cell, date); err != nil {
+			return nil, err
+		}
+		f.SetCellStyle(sheet, cell, cell, style)
+		n, _ := money(e.Amount)
+		amount := float64(n) / 100
+		values := []any{nameCategory(e.CategoryID), nameAccount(e.AccountID), amount, "RUB", amount, "RUB", "", "", e.Tags, e.Note}
+		if e.Original {
+			values[6] = amount
+			values[7] = "RUB"
+		}
+		if e.Kind == "transfer" {
+			values = []any{nameAccount(e.AccountID), nameAccount(e.ToAccountID), amount, "RUB", amount, "RUB", e.Note}
+		}
+		for col, value := range values {
+			cell, _ := excelize.CoordinatesToCellName(col+2, row)
+			if text, ok := value.(string); ok {
+				if err := f.SetCellStr(sheet, cell, text); err != nil {
+					return nil, err
+				}
+			} else {
+				if err := f.SetCellValue(sheet, cell, value); err != nil {
+					return nil, err
+				}
+				f.SetCellStyle(sheet, cell, cell, moneyStyle)
+			}
+		}
+	}
+	f.SetActiveSheet(0)
+	buf, err := f.WriteToBuffer()
+	if err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+func (a *App) exportXLSX(w http.ResponseWriter, r *http.Request) error {
+	u, err := a.user(r)
+	if err != nil {
+		return err
+	}
+	s, err := a.snapshot(r.Context(), u.ID, r.PathValue("book"))
+	if err != nil {
+		return err
+	}
+	data, err := writeXLSX(s.State)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	w.Header().Set("Content-Disposition", `attachment; filename="finance.xlsx"`)
+	_, err = w.Write(data)
+	return err
+}

@@ -1,0 +1,44 @@
+# Local plans and private reference files
+/docs/
+/private/
+/exports/
+/backups/
+/data/
+/tmp/
+/.cache/
+/node_modules/
+/test-results/
+/playwright-report/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.keystore
+*.jks
+key.properties
+*.mobileprovision
+*.p12
+/mobile/android/local.properties
+
+# Build output
+/bin/
+/coverage/
+*.test
+*.out
+**/.dart_tool/
+**/.flutter-plugins-dependencies
+**/build/
+**/Pods/
+**/.symlinks/
+**/DerivedData/
+**/flutter/ephemeral/
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.log

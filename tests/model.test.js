@@ -1,0 +1,65 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  cents,
+  decimal,
+  initialState,
+  summarize,
+  validateEntry,
+  escapeHTML,
+} from "../backend/web/model.js";
+test("money stays exact in minor units", () => {
+  assert.equal(cents("0,29"), 29);
+  assert.equal(cents("999999999.99"), 99999999999);
+  assert.equal(decimal(-12345), "-123.45");
+  for (const s of ["1e3", "0.001", "1000000000", "NaN", ""])
+    assert.throws(() => cents(s));
+  assert.equal(decimal(cents("123.4")), "123.40");
+});
+test("transfer affects balances but not income or expense", () => {
+  const s = initialState();
+  s.accounts.push({ id: "second", opening: "10.00" });
+  const entry = {
+    kind: "transfer",
+    amount: "5.01",
+    accountId: s.accounts[0].id,
+    toAccountId: "second",
+    date: "2026-10-29",
+    note: "",
+    tags: "",
+  };
+  validateEntry(entry, s);
+  const totals = summarize(s, [entry]);
+  assert.equal(totals.income, 0);
+  assert.equal(totals.expense, 0);
+  assert.equal(totals.balances.second, 1501);
+  assert.equal(totals.balances[s.accounts[0].id], -501);
+  assert.throws(() =>
+    validateEntry({ ...entry, toAccountId: entry.accountId }, s),
+  );
+});
+test("invalid date and category do not become operations", () => {
+  const s = initialState();
+  const entry = {
+    kind: "expense",
+    amount: "1.00",
+    accountId: s.accounts[0].id,
+    categoryId: s.categories[0].id,
+    date: "2026-02-31",
+    note: "",
+    tags: "",
+  };
+  assert.throws(() => validateEntry(entry, s));
+  assert.throws(() =>
+    validateEntry({ ...entry, date: "2026-10-29", categoryId: "foreign" }, s),
+  );
+  assert.throws(() =>
+    validateEntry({ ...entry, date: "2026-10-29", amount: "-1" }, s),
+  );
+});
+test("user-controlled text is escaped for HTML", () => {
+  assert.equal(
+    escapeHTML('<img onerror="x">'),
+    "&lt;img onerror=&quot;x&quot;&gt;",
+  );
+});
