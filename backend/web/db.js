@@ -66,9 +66,74 @@ export async function setMeta(id, value) {
     tx.objectStore("meta").put({ id, value }),
   );
 }
+export async function connectionError(bookId, userId, status) {
+  return transaction(["meta"], async tx => {
+    const store = tx.objectStore("meta"), settings = (await request(store.get("settings"))).value;
+    if (settings.bookId !== bookId || settings.userId !== userId) return false;
+    const flag = status === 403 ? "revoked" : "authRequired";
+    const changed = !settings[flag];
+    store.put({ id: "settings", value: { ...settings, [flag]: true } });
+    return changed;
+  });
+}
+export async function reconnect(bookId, userId, nickname) {
+  return transaction(["meta"], async tx => {
+    const store = tx.objectStore("meta"), settings = (await request(store.get("settings"))).value;
+    if (settings.bookId !== bookId || settings.userId !== userId)
+      throw Error("Книга или пользователь изменились. Повторите вход");
+    store.put({ id: "settings", value: { ...settings, connected: true, revoked: false, authRequired: false, nickname } });
+  });
+}
+export async function enqueueAI(item) {
+  return transaction(["meta"], async (tx) => {
+    const store = tx.objectStore("meta");
+    const settings = (await request(store.get("settings"))).value;
+    if (settings.bookId !== item.bookId) throw Error("Книга изменилась. Отправьте запрос заново");
+    const queue = (await request(store.get("ai-queue")))?.value || [];
+    if (queue.filter(x => x.bookId === item.bookId).length >= 5)
+      throw Error("В очереди уже пять запросов. Дождитесь ответа или уберите лишние");
+    queue.push(item);
+    store.put({ id: "ai-queue", value: queue });
+    store.put({ id: "ai-draft:" + item.bookId, value: "" });
+  });
+}
+export async function editAI(id, bookId, patch) {
+  return transaction(["meta"], async (tx) => {
+    const store = tx.objectStore("meta");
+    const queue = (await request(store.get("ai-queue")))?.value || [];
+    const next = queue.flatMap(item =>
+      item.input.id === id && item.bookId === bookId
+        ? patch ? [{ ...item, ...patch }] : []
+        : [item]);
+    store.put({ id: "ai-queue", value: next });
+  });
+}
+export async function completeAI(item, response) {
+  return transaction(["meta"], async (tx) => {
+    const store = tx.objectStore("meta");
+    const queue = (await request(store.get("ai-queue")))?.value || [];
+    const results = (await request(store.get("ai-results")))?.value || [];
+    if (!queue.some(x => x.input.id === item.input.id && x.bookId === item.bookId)) return results;
+    if (!results.some(x => x.id === item.input.id && x.bookId === item.bookId))
+      results.push({ id: item.input.id, bookId: item.bookId, result: response,
+        prompt: item.input.text, saved: false, entryDraftId: item.entryDraftId });
+    store.put({ id: "ai-results", value: results.slice(-20) });
+    store.put({ id: "ai-queue", value: queue.filter(x => x.input.id !== item.input.id || x.bookId !== item.bookId) });
+    return results.slice(-20);
+  });
+}
+export async function markAISaved(id, bookId) {
+  return transaction(["meta"], async tx => {
+    const store = tx.objectStore("meta");
+    const results = (await request(store.get("ai-results")))?.value || [];
+    store.put({ id: "ai-results", value: results.map(item =>
+      item.id === id && item.bookId === bookId ? { ...item, saved: true } : item) });
+  });
+}
 const recordId = (entity, id) => `${entity}:${id}`;
 const keyFor = (entity) =>
   ({ entry: "entries", account: "accounts", category: "categories" })[entity];
+const uuid = value => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
 function stateFromRows(rows) {
   const snapshot = rows.find((x) => x.id === "snapshot");
   if (snapshot) return snapshot.data;
@@ -270,6 +335,7 @@ export async function accept(snapshot, expectedBook) {
           revision: Math.max(snapshot.revision, settings.value.revision),
           lastSync: new Date().toISOString(),
           revoked: false,
+          authRequired: false,
         },
       });
       // Confirmed snapshots can be downloaded again; unsent local edits keep strict durability.
@@ -304,11 +370,13 @@ export async function resolveConflict(entity, id, keepLocal, expectedBook) {
     }
   });
 }
-export async function switchBook(settings, snapshot) {
+export async function switchBook(settings, snapshot, expectedBook) {
   return transaction(["meta", "base", "outbox"], async (tx) => {
     const oldBase = await request(tx.objectStore("base").getAll());
     const oldQueue = await request(tx.objectStore("outbox").getAll());
     const previous = await request(tx.objectStore("meta").get("settings"));
+    if (expectedBook && previous?.value.bookId !== expectedBook)
+      throw Error("Книга переключена в другой вкладке. Повторите действие");
     tx.objectStore("meta").put({
       id: "archive:" + Date.now(),
       value: { settings: previous?.value, base: oldBase, pending: oldQueue },
@@ -335,6 +403,7 @@ export async function backup() {
   ]);
   return {
     format: "finance-backup-v2",
+    origin: location.origin,
     createdAt: new Date().toISOString(),
     base,
     outbox,
@@ -347,17 +416,20 @@ export async function restore(backup) {
     !Array.isArray(backup.base) ||
     !Array.isArray(backup.outbox) ||
     !Array.isArray(backup.meta) ||
-    !backup.meta.some((x) => x.id === "settings")
+    !backup.meta.some((x) => x?.id === "settings")
   )
     throw Error("Это не резервная копия приложения");
   const rows = expandBase(backup.base);
   if (rows.length > 51000 || backup.outbox.length > 10000)
     throw Error("Копия слишком велика");
+  for (const items of [rows, backup.outbox, backup.meta])
+    if (new Set(items.map(x => x?.id)).size !== items.length)
+      throw Error("Повторяющиеся ключи в копии");
   const check = (item) => {
     if (
       !item ||
       !["entry", "account", "category"].includes(item.entity) ||
-      typeof item.data?.id !== "string"
+      !uuid(item.data?.id)
     )
       throw Error("Поврежденная запись в копии");
     const d = item.data;
@@ -366,6 +438,10 @@ export async function restore(backup) {
       if (
         !["expense", "income", "transfer"].includes(d.kind) ||
         !/^\d{4}-\d{2}-\d{2}$/.test(d.date) ||
+        new Date(d.date + "T12:00:00Z").toISOString().slice(0, 10) !== d.date ||
+        (d.time && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(d.time)) ||
+        !uuid(d.accountId) ||
+        !uuid(d.kind === "transfer" ? d.toAccountId : d.categoryId) ||
         typeof d.note !== "string" ||
         typeof d.tags !== "string"
       )
@@ -373,6 +449,8 @@ export async function restore(backup) {
     } else {
       if (typeof d.name !== "string") throw Error("Поврежденный справочник");
       if (item.entity === "account") cents(d.opening);
+      if (item.entity === "category" && !["expense", "income"].includes(d.kind))
+        throw Error("Поврежденная категория");
     }
   };
   rows.forEach((item) => {
@@ -383,8 +461,8 @@ export async function restore(backup) {
   backup.outbox.forEach((item) => {
     check(item);
     if (
-      typeof item.id !== "string" ||
-      typeof item.order !== "number" ||
+      !uuid(item.id) ||
+      !Number.isFinite(item.order) ||
       !["pending", "conflict", "invalid"].includes(item.status)
     )
       throw Error("Поврежденная очередь");
@@ -392,10 +470,25 @@ export async function restore(backup) {
   const settings = backup.meta.find((x) => x.id === "settings").value;
   if (
     !settings ||
-    typeof settings.bookId !== "string" ||
+    !uuid(settings.bookId) ||
     typeof settings.bookName !== "string"
   )
     throw Error("Поврежденные настройки");
+  if (settings.connected && backup.origin && backup.origin !== location.origin)
+    throw Error("Эта копия подключена к другому серверу. Перенесите записи через XLSX или откройте исходный адрес");
+  for (const item of backup.meta) {
+    const value = item.value;
+    if (typeof item.id !== "string" ||
+      (item.id === "ai-queue" && (!Array.isArray(value) || value.some(x =>
+        !uuid(x?.bookId) || !uuid(x.input?.id) || typeof x.input.text !== "string"))) ||
+      (item.id === "ai-results" && (!Array.isArray(value) || value.some(x =>
+        !uuid(x?.id) || !uuid(x.bookId) || typeof x.result?.text !== "string" ||
+        !Array.isArray(x.result.entries) || x.result.entries.some(e => !uuid(e?.id))))) ||
+      (item.id.startsWith("ai-draft:") && typeof value !== "string") ||
+      (item.id.startsWith("entry-draft:") && value != null &&
+        (!uuid(value.draft?.id) || typeof value.draft.note !== "string" || typeof value.draft.tags !== "string")))
+      throw Error("Поврежденные настройки или запросы помощника");
+  }
   await transaction(["base", "outbox", "meta"], (tx) => {
     for (const name of ["base", "outbox", "meta"]) tx.objectStore(name).clear();
     tx.objectStore("base").put({ id: "snapshot", data: stateFromRows(rows) });

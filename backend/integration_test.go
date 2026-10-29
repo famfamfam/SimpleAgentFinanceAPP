@@ -62,6 +62,7 @@ func integrationApp(t *testing.T) *App {
 		t.Fatal(err)
 	}
 	cache.Del(ctx, "finance:register:127.0.0.1", "finance:join-ip:127.0.0.1", "finance:join-global", "finance:recover:127.0.0.1", "finance:local-xlsx:127.0.0.1")
+	cache.Del(ctx, "finance:ai-active", "finance:ai-ip:127.0.0.1", "finance:ai-global", "finance:ai-budget:"+time.Now().UTC().Format("2006-01-02"))
 	t.Cleanup(func() { pool.Close(); admin.Exec(ctx, "DROP SCHEMA "+quoted+" CASCADE"); admin.Close(); cache.Close() })
 	return &App{db: pool, redis: cache, secret: strings.Repeat("x", 32), model: "test", client: &http.Client{Timeout: 5 * time.Second}}
 }

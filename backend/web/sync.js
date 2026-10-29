@@ -16,6 +16,7 @@ export async function api(path, body, method) {
     } catch {}
     const error = Error(message);
     error.status = response.status;
+    error.retryAfter = Math.max(0, Math.min(86400, Number(response.headers.get("Retry-After")) || 0));
     throw error;
   }
   if (response.status === 204) return null;
@@ -24,8 +25,10 @@ export async function api(path, body, method) {
 export async function sync() {
   if (running || !navigator.onLine) return;
   running = true;
+  let source;
   try {
     const settings = await db.meta("settings");
+    source = settings;
     if (!settings.connected || settings.revoked) return;
     const operation = async () => {
       for (let batch = 0; batch < 100; batch++) {
@@ -48,11 +51,10 @@ export async function sync() {
       );
     else await operation();
   } catch (error) {
-    if (error.status === 403) {
-      const settings = await db.meta("settings");
-      await db.setMeta("settings", { ...settings, revoked: true });
-    }
-    window.dispatchEvent(new CustomEvent("finance-error", { detail: error }));
+    const changed = [401, 403].includes(error.status) && source
+      ? await db.connectionError(source.bookId, source.userId, error.status)
+      : true;
+    if (changed) window.dispatchEvent(new CustomEvent("finance-error", { detail: error }));
     throw error;
   } finally {
     running = false;

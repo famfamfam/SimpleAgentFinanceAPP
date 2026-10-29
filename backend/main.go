@@ -63,6 +63,9 @@ func run(ctx context.Context) error {
 	if len(secret) < 32 {
 		return errors.New("APP_SECRET must have at least 32 characters")
 	}
+	if _, err := aiDailyBudget(); err != nil {
+		return err
+	}
 	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {
 		return err
@@ -96,7 +99,7 @@ func serve(ctx context.Context, server *http.Server) error {
 	stopped := make(chan error, 1)
 	go func() {
 		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdown, cancel := context.WithTimeout(context.Background(), 75*time.Second)
 		defer cancel()
 		err := server.Shutdown(shutdown)
 		if err != nil {
