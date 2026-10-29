@@ -62,6 +62,9 @@ func endpoint(fn func(http.ResponseWriter, *http.Request) error) http.HandlerFun
 }
 func (a *App) routes() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/version", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, map[string]any{"version": buildVersion, "assets": assetVersion, "api": 1})
+	})
 	mux.HandleFunc("GET /api/health", endpoint(func(w http.ResponseWriter, r *http.Request) error {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()

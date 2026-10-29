@@ -37,8 +37,11 @@ services:
       retries: 20
     networks: [private]
   api:
-    build: .
-    image: financeapp:local
+    build:
+      context: .
+      args:
+        APP_VERSION: ${APP_VERSION:-dev}
+    image: ${APP_IMAGE:-financeapp:local}
     restart: unless-stopped
     environment:
       DATABASE_URL: postgres://finance:${POSTGRES_PASSWORD}@db:5432/finance?sslmode=disable
@@ -61,6 +64,13 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     mem_limit: 512m
+    stop_grace_period: 20s
+    healthcheck:
+      test: [CMD, /finance, healthcheck]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 10s
   https:
     build:
       context: .

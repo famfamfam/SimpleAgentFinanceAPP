@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -17,11 +18,10 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-//go:embed schema.sql
-var schema string
-
 //go:embed web/*
 var assets embed.FS
+
+var buildVersion = "dev"
 
 type App struct {
 	db         *pgxpool.Pool
@@ -35,6 +35,22 @@ type App struct {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		client := http.Client{Timeout: 3 * time.Second}
+		_, port, err := net.SplitHostPort(env("LISTEN_ADDR", ":8080"))
+		if err != nil {
+			os.Exit(1)
+		}
+		response, err := client.Get("http://" + net.JoinHostPort("127.0.0.1", port) + "/api/health")
+		if err != nil {
+			os.Exit(1)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			os.Exit(1)
+		}
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx); err != nil {
@@ -52,19 +68,14 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer pool.Close()
-	migration, err := pool.Begin(ctx)
+	migrationCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	err = migrate(migrationCtx, pool, migrationFiles)
+	cancel()
 	if err != nil {
 		return err
 	}
-	defer migration.Rollback(ctx)
-	if _, err = migration.Exec(ctx, "SELECT pg_advisory_xact_lock(81499001)"); err != nil {
-		return err
-	}
-	if _, err = migration.Exec(ctx, schema); err != nil {
-		return err
-	}
-	if err = migration.Commit(ctx); err != nil {
-		return err
+	if len(os.Args) > 1 && os.Args[1] == "migrate" {
+		return nil
 	}
 	opt, err := redis.ParseURL(env("REDIS_URL", "redis://localhost:6379/0"))
 	if err != nil {
@@ -78,16 +89,26 @@ func run(ctx context.Context) error {
 	a := &App{db: pool, redis: cache, secret: secret, origin: strings.TrimRight(os.Getenv("PUBLIC_URL"), "/"), secure: os.Getenv("SECURE_COOKIES") == "true", openrouter: os.Getenv("OPENROUTER_API_KEY"), model: env("OPENROUTER_MODEL", "xiaomi/mimo-v2.6-flash"), client: &http.Client{Timeout: 75 * time.Second}}
 	go a.cleanup(ctx)
 	server := &http.Server{Addr: env("LISTEN_ADDR", ":8080"), Handler: a.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
+	return serve(ctx, server)
+}
+
+func serve(ctx context.Context, server *http.Server) error {
+	stopped := make(chan error, 1)
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		server.Shutdown(shutdown)
+		err := server.Shutdown(shutdown)
+		if err != nil {
+			server.Close()
+		}
+		stopped <- err
 	}()
 	slog.Info("listening", "address", server.Addr)
-	err = server.ListenAndServe()
+	err := server.ListenAndServe()
 	if errors.Is(err, http.ErrServerClosed) {
-		return nil
+		// Keep database and Redis connections open until active handlers finish.
+		return <-stopped
 	}
 	return err
 }
@@ -128,5 +149,14 @@ func env(name, fallback string) string {
 }
 func staticFiles() http.Handler {
 	sub, _ := fs.Sub(assets, "web")
-	return http.FileServer(http.FS(sub))
+	files := http.FileServer(http.FS(sub))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/sw.js" {
+			content, _ := assets.ReadFile("web/sw.js")
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			w.Write([]byte(strings.Replace(string(content), "finance-dev", "finance-"+assetVersion, 1)))
+			return
+		}
+		files.ServeHTTP(w, r)
+	})
 }

@@ -110,7 +110,7 @@ type integrationContext struct {
 type integrationKey struct{}
 
 func (a *App) mcpHandler() http.Handler {
-	server := mcp.NewServer(&mcp.Implementation{Name: "finance", Version: "0.1.0"}, nil)
+	server := mcp.NewServer(&mcp.Implementation{Name: "finance", Version: buildVersion}, nil)
 	type Empty struct{}
 	mcp.AddTool(server, &mcp.Tool{Name: "list_catalogs", Description: "Счета и категории доступной книги. Только RUB."}, func(ctx context.Context, _ *mcp.CallToolRequest, _ Empty) (*mcp.CallToolResult, any, error) {
 		i := ctx.Value(integrationKey{}).(integrationContext)

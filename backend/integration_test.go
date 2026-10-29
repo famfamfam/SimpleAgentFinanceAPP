@@ -47,7 +47,7 @@ func integrationApp(t *testing.T) *App {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, schema); err != nil {
+	if err = migrate(ctx, pool, migrationFiles); err != nil {
 		t.Fatal(err)
 	}
 	options, err := redis.ParseURL(env("TEST_REDIS_URL", "redis://localhost:16379/15"))
