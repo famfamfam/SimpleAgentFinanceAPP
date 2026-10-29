@@ -38,6 +38,7 @@ try {
         .pages()
         .find((p) => p.url().startsWith("http://localhost:18080")) ||
       (await context.newPage());
+  await page.bringToFront();
   await page.goto("http://localhost:18080");
   await page.waitForFunction(() => window.__financeReady);
   await page.evaluate(async () => {
@@ -45,12 +46,21 @@ try {
     await registration.update();
     if (registration.installing) {
       const worker = registration.installing;
-      await new Promise((resolve) =>
-        worker.addEventListener("statechange", () => {
-          if (["installed", "activated", "redundant"].includes(worker.state))
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          worker.removeEventListener("statechange", changed);
+          reject(Error("Service Worker install timed out"));
+        }, 15000);
+        const changed = () => {
+          if (["installed", "activated", "redundant"].includes(worker.state)) {
+            clearTimeout(timer);
+            worker.removeEventListener("statechange", changed);
             resolve();
-        }),
-      );
+          }
+        };
+        worker.addEventListener("statechange", changed);
+        changed(); // Installation can finish before the listener is attached.
+      });
     }
     if (registration.waiting) {
       const changed = new Promise((resolve) =>
@@ -59,7 +69,15 @@ try {
         }),
       );
       registration.waiting.postMessage("ACTIVATE_UPDATE");
-      await changed;
+      await Promise.race([
+        changed,
+        new Promise((_, reject) =>
+          setTimeout(
+            () => reject(Error("Service Worker activation timed out")),
+            15000,
+          ),
+        ),
+      ]);
     }
   });
   await page.reload();
