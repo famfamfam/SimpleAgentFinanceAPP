@@ -172,3 +172,52 @@ test("offline account archive follows entries using its pending creation", async
     archiveDepends: true,
   });
 });
+
+test("concurrent confirmations of the same local file commit only one import", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.waitForFunction(() => window.__financeReady);
+  const result = await page.evaluate(async () => {
+    const db = await import("/db.js"),
+      local = await db.load();
+    const imported = {
+      hash: "a".repeat(64),
+      expectedState: JSON.stringify(local.state),
+      count: 1,
+    };
+    const data = {
+      kind: "expense",
+      amount: "1.00",
+      date: "2026-10-29",
+      accountId: local.state.accounts[0].id,
+      categoryId: local.state.categories[0].id,
+      note: "",
+      tags: "",
+      version: 0,
+      deleted: false,
+    };
+    const results = await Promise.all([
+      db.saveMany(
+        [{ entity: "entry", data: { ...data, id: crypto.randomUUID() } }],
+        local.settings.bookId,
+        imported,
+      ),
+      db.saveMany(
+        [{ entity: "entry", data: { ...data, id: crypto.randomUUID() } }],
+        local.settings.bookId,
+        imported,
+      ),
+    ]);
+    return {
+      entries: (await db.load()).state.entries.length,
+      alreadyApplied: results.filter((r) => r.alreadyApplied).length,
+      marker: Boolean(
+        await db.meta(
+          "local-import:" + local.settings.bookId + ":" + imported.hash,
+        ),
+      ),
+    };
+  });
+  expect(result).toEqual({ entries: 1, alreadyApplied: 1, marker: true });
+});

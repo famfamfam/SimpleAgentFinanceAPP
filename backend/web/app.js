@@ -6,10 +6,12 @@ import {
   decimal,
   rub,
   today,
+  clock,
   dayLabel,
   escapeHTML as esc,
   summarize,
   validateEntry,
+  entrySignature,
   colors,
   icons,
 } from "./model.js";
@@ -34,6 +36,61 @@ let current,
   readyMs = 0,
   swRegistration;
 const paths = {
+  apple:
+    "M12 7c-8-5-12 3-8 10 3 6 5 4 8 4s5 2 8-4c4-7 0-15-8-10Zm0 0c0-5 3-6 5-6M12 7 9 3",
+  bread: "M4 10a5 5 0 0 1 1-10h14a5 5 0 0 1 1 10v11H4V10Zm4 0v5m4-5v5m4-5v5",
+  pizza:
+    "M3 20 11 3a20 20 0 0 1 11 11L3 20Zm6-12a17 17 0 0 1 9 9M10 13h.01m4 2h.01",
+  cake: "M3 10h18v12H3V10Zm0 5c3-3 3 3 6 0s3 3 6 0 3 3 6 0M8 10V6m8 4V6M8 3v1m8-1v1",
+  bottle: "M9 2h6v5l3 5v10H6V12l3-5V2Zm-3 12h12M9 5h6",
+  restaurant:
+    "M4 2v7a3 3 0 0 0 6 0V2M7 2v20M18 2c-4 4-4 9 0 10h2V2h-2Zm2 10v10",
+  baby: "M12 4a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 0V1l4 2-4 1M8 12h.01m8 0h.01M8 16c2 3 6 3 8 0",
+  family:
+    "M8 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm9 1a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM2 22v-7a6 6 0 0 1 10-4m3 1a5 5 0 0 1 7 4v6M12 13a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm-4 9v-2a4 4 0 0 1 8 0v2",
+  gift: "M3 8h18v5H3V8Zm2 5v9h14v-9M12 8v14M12 8C2 8 4 0 9 3l3 5Zm0 0c10 0 8-8 3-5l-3 5Z",
+  flowers:
+    "M12 8c-5-10-13 0-5 3-9 5 0 12 5 5 5 7 14 0 5-5 8-3 0-13-5-3Zm0 8v7m0-3-5-2m5 4 5-3",
+  beauty: "m7 3 7 7M5 6l3-3 13 13-3 3L5 6Zm-2 8 4-4 6 6-4 4-6-6Zm0 0-1 8 7-2",
+  scissors:
+    "M5 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm0 10a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm2-5L21 1M7 15l14 8M8 8l8 8",
+  dumbbell:
+    "m6 4-3 3 14 14 3-3L6 4ZM4 2 1 5m21 14-3 3M10 14l4-4M2 10l8-8m4 20 8-8",
+  football:
+    "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 5 5 4-2 6H9l-2-6 5-4Zm0 0V2M7 11 3 8m14 3 4-3M9 17l-3 3m9-3 3 3",
+  music:
+    "M9 18V4l12-2v14M9 8l12-2M5 16a4 3 0 1 0 0 6 4 3 0 0 0 0-6Zm12-2a4 3 0 1 0 0 6 4 3 0 0 0 0-6Z",
+  cinema:
+    "M3 3h18v18H3V3Zm4 0v18m10-18v18M3 8h4M3 16h4m10-8h4m-4 8h4M10 8l5 4-5 4V8Z",
+  camera: "M3 6h5l2-3h4l2 3h5v15H3V6Zm9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z",
+  beach:
+    "M2 12c2-14 18-14 20 0-4-3-6 3-10 0-4 3-6-3-10 0Zm10-10v18c0 4 5 4 5 0",
+  hotel: "M5 2h14v20H5V2Zm4 20v-5h6v5M8 6h2m4 0h2M8 10h2m4 0h2M8 14h2m4 0h2",
+  world:
+    "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 0c-7 6-7 14 0 20 7-6 7-14 0-20ZM2 12h20M4 6h16M4 18h16",
+  fuel: "M3 22V4h11v18H3Zm0-12h11M14 13h2v6a3 3 0 0 0 6 0V8l-5-5M18 4v6h4",
+  bike: "M5 13a4 4 0 1 0 0 8 4 4 0 0 0 0-8Zm14 0a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM5 17l5-9 5 9H5Zm5-9h7l2 9M8 5h4m3-2h3l1 4",
+  train:
+    "M5 4c0-3 14-3 14 0v14H5V4Zm0 7h14M8 18l-3 4m11-4 3 4M8 15h.01m8 0h.01M12 3v8",
+  parking: "M3 2h18v20H3V2Zm6 16V6h5a4 4 0 0 1 0 8H9",
+  ship: "M3 14 12 9l9 5-4 7H7l-4-7Zm4-2V5h10v7M12 5V1M2 23c3-3 4 1 7 0s4-1 6 0 4-3 7 0",
+  bank: "m2 7 10-5 10 5H2Zm2 4v7m5-7v7m6-7v7m5-7v7M2 22h20M3 19h18",
+  cash: "M2 5h20v14H2V5Zm10 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM5 8v1m14 6v1M5 16v-1m14-6V8",
+  coins:
+    "M4 9c0-5 16-5 16 0s-16 5-16 0Zm0 0v4c0 5 16 5 16 0V9M4 13v5c0 5 16 5 16 0v-5",
+  card: "M2 4h20v16H2V4Zm0 5h20M5 16h5",
+  briefcase: "M3 7h18v15H3V7Zm5 0V2h8v5M3 13l9 3 9-3M10 13h4v5h-4v-5Z",
+  computer: "M2 3h20v14H2V3Zm10 14v5M7 22h10",
+  phone: "M6 2h12v20H6V2Zm4 3h4m-3 16h2",
+  wifi: "M2 7c6-6 14-6 20 0M5 11c4-4 10-4 14 0M8 15c2-2 6-2 8 0M12 20h.01",
+  bulb: "M8 16c-8-8-2-17 4-14 10-3 11 8 4 14v4H8v-4Zm1 7h6M9 16h6",
+  water: "M12 2C8 9 3 12 3 16a9 7 0 0 0 18 0c0-4-5-7-9-14ZM7 16c0 3 2 4 4 4",
+  hammer: "m3 5 6-4 8 8-3 3-4-4-3 1-4-4Zm9 5L3 20l2 2 10-10",
+  charity: "M2 15h5l4-4c3-3 6 1 3 3l-3 3h5l5-5c3-3 5 1 2 4l-6 6H6l-4-2V15Z",
+  doctor:
+    "M4 2v8a5 5 0 0 0 10 0V2M2 2h4m6 0h4M9 15v3a5 5 0 0 0 10 0v-4M19 8a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z",
+  star: "m12 2 3 7 8 1-6 5 2 8-7-4-7 4 2-8-6-5 8-1 3-7Z",
+
   book: "M12 5C8 2 4 3 2 4v15c4-2 7-1 10 1 3-2 6-3 10-1V4c-4-2-7-1-10 1Zm0 0v15M5 8l4 1M15 9l4-1M5 12l4 1M15 13l4-1",
   tent: "m3 21 9-18 9 18H3Zm5 0 4-9 4 9M9 3l3 6 3-6",
   tag: "M3 3h9l10 10-9 9L3 12V3Zm5 4h.01",
@@ -149,7 +206,9 @@ function selectedEntries() {
     )
     .sort(
       (a, b) =>
-        b.date.localeCompare(a.date) || (b.version || 0) - (a.version || 0),
+        b.date.localeCompare(a.date) ||
+        (b.time || "").localeCompare(a.time || "") ||
+        b.id.localeCompare(a.id),
     );
 }
 function period() {
@@ -180,7 +239,7 @@ function empty(
 }
 function entryHTML(e) {
   const cat = categoryInfo(e.categoryId);
-  return `<button class="entry" data-action="edit-entry" data-id="${e.id}">${coloredIcon(cat, e.kind === "transfer" ? "transfer" : undefined)}<span class="grow"><span class="entry-name">${esc(e.kind === "transfer" ? accountName(e.accountId) + " → " + accountName(e.toAccountId) : cat?.name || "Без категории")}</span><span class="entry-sub">${esc(e.note || accountName(e.accountId))}${e.author && e.author !== "local" ? " · " + esc(current.settings.members?.find((m) => m.id === e.author)?.nickname || "Участник") : ""}</span></span><span><span class="entry-sum ${e.kind}">${e.kind === "income" ? "+" : e.kind === "expense" ? "−" : ""}${rub(cents(e.amount))}</span>${e._pending ? `<span class="pending">${e._issue ? "Требует внимания" : "Ожидает отправки"}</span>` : ""}</span></button>`;
+  return `<button class="entry" data-action="edit-entry" data-id="${e.id}">${coloredIcon(cat, e.kind === "transfer" ? "transfer" : undefined)}<span class="grow"><span class="entry-name">${esc(e.kind === "transfer" ? accountName(e.accountId) + " → " + accountName(e.toAccountId) : cat?.name || "Без категории")}</span><span class="entry-sub">${e.time ? `<time datetime="${esc(e.date)}T${esc(e.time)}">${esc(e.time)}</time> · ` : ""}${esc(e.note || accountName(e.accountId))}${e.author && e.author !== "local" ? " · " + esc(current.settings.members?.find((m) => m.id === e.author)?.nickname || "Участник") : ""}</span></span><span><span class="entry-sum ${e.kind}">${e.kind === "income" ? "+" : e.kind === "expense" ? "−" : ""}${rub(cents(e.amount))}</span>${e._pending ? `<span class="pending">${e._issue ? "Требует внимания" : "Ожидает отправки"}</span>` : ""}</span></button>`;
 }
 function expenseChart(groups, total) {
   let offset = 0;
@@ -252,11 +311,11 @@ function entriesView() {
     )
     .join(
       "",
-    )}</select></div><p class="list-total" id="list-total">${entries.length} записей · ${rub(sum)}</p><section id="entries-list">${entryList()}</section>`;
+    )}</select></div><p class="list-total" id="list-total">Записей: ${entries.length} · ${rub(sum)}</p><p class="small edit-hint">Нажмите на операцию, чтобы изменить её.</p><section id="entries-list">${entryList()}</section>`;
 }
 function settingsView() {
   const connected = current.settings.connected;
-  return `<div class="heading"><div><p class="eyebrow">ВАШЕ ПРОСТРАНСТВО</p><h1>Настройки</h1></div></div><div class="settings-grid"><section class="panel"><div class="panel-head"><h3>${icon("cloud")} Общий учет</h3><span class="badge">${connected ? "Подключен" : "На этом устройстве"}</span></div><p class="small">${connected ? "Изменения отправляются при открытии приложения и работе с сетью." : "Учет уже работает без аккаунта. Подключите сервер, чтобы пользоваться общей книгой и помощником."}</p><div class="stack spaced">${connected ? btn("members", "Участники и приглашение") + btn("nickname", "Изменить имя") + btn("recovery", "Новый ключ восстановления") + btn("sessions", "Устройства") + btn("integrations", "MCP и внешние агенты") + btn("logout", "Выйти на этом устройстве", "text-button") : btn("connect", "Подключить общий учет", "primary")}${btn("join", "Присоединиться по коду")}${btn("recover", "Войти по личному ключу", "text-button")}</div></section><section class="panel"><div class="panel-head"><h3>Счета</h3>${btn("new-account", icon("plus"), "icon-button", 'aria-label="Добавить счет"')}</div>${current.state.accounts
+  return `<div class="heading"><div><p class="eyebrow">ВАШЕ ПРОСТРАНСТВО</p><h1>Настройки</h1></div></div><div class="settings-grid"><section class="panel"><div class="panel-head"><h3>${icon("cloud")} Синхронизация</h3><span class="badge">${connected ? "Подключен" : "На этом устройстве"}</span></div><p class="small">${connected ? "Изменения отправляются при открытии приложения и работе с сетью." : "Учет уже работает без аккаунта. Подключите синхронизацию для резервного хранения, совместного учета и помощника."}</p><div class="stack spaced">${connected ? btn("members", "Участники и приглашение") + btn("nickname", "Изменить имя") + btn("recovery", "Новый ключ восстановления") + btn("sessions", "Устройства") + btn("integrations", "MCP и внешние агенты") + btn("logout", "Выйти на этом устройстве", "text-button") : btn("connect", "Подключить синхронизацию", "primary")}${btn("join", "Присоединиться по коду")}${btn("recover", "Войти по личному ключу", "text-button")}</div></section><section class="panel"><div class="panel-head"><h3>Счета</h3>${btn("new-account", icon("plus"), "icon-button", 'aria-label="Добавить счет"')}</div>${current.state.accounts
     .filter((x) => !x.deleted)
     .map(
       (x) =>
@@ -272,11 +331,11 @@ function settingsView() {
     )
     .join(
       "",
-    )}</section><section class="panel"><h3>Данные и приложение</h3><div class="stack spaced">${btn("import", "Импортировать XLSX")}${btn("export", "Выгрузить XLSX")}${btn("backup", "Скачать локальную резервную копию")}${btn("archives", "Локальные архивы книг")}${btn("restore", "Восстановить локальную копию")}${btn("storage", "Проверить постоянное хранение")}${btn("diagnostics", "Скорость и диагностика")}</div><p class="install-hint">iPhone: Safari → Поделиться → На экран «Домой».<br>Android: меню Chrome → Установить приложение.<br>После загрузки отметки «Готово без сети» приложение можно открывать в авиарежиме.</p><p class="small spaced" id="offline-ready">Проверяем офлайн-запуск…</p></section></div>`;
+    )}</section><section class="panel"><h3>Данные и приложение</h3><div class="stack spaced">${btn("import", "Импортировать XLSX")}${btn("export", "Выгрузить XLSX")}${btn("backup", "Скачать локальную резервную копию")}${btn("archives", "Локальные архивы книг")}${btn("restore", "Восстановить локальную копию")}${btn("storage", "Проверить постоянное хранение")}${btn("diagnostics", "Скорость и диагностика")}</div><p class="small spaced">Импорт и экспорт XLSX работают без аккаунта через сервер. Без сети можно сохранить резервную копию JSON.</p><p class="install-hint">iPhone: Safari → Поделиться → На экран «Домой».<br>Android: меню Chrome → Установить приложение.<br>После загрузки отметки «Готово без сети» приложение можно открывать в авиарежиме.</p><p class="small spaced" id="offline-ready">Проверяем офлайн-запуск…</p></section></div>`;
 }
 function assistantView() {
   const queued = current.settings.aiPending || 0;
-  return `<div class="assistant"><div class="assistant-intro"><span class="brand-mark">✧</span><p class="eyebrow">МЕНЬШЕ РУЧНОГО ВВОДА</p><h1>Расскажите, что потратили</h1><p class="small">Напишите, запишите голос или приложите чек. Помощник подготовит операции — вы сможете проверить их перед сохранением.</p><div class="suggestions">${["Вчера продукты 850 рублей", "Сколько потратили на кафе в этом месяце?"].map((x) => btn("suggestion", esc(x), "pill", `data-text="${esc(x)}"`)).join("")}</div></div>${!current.settings.connected ? '<div class="error-banner">Подключите общий учет в настройках для работы помощника. Введенный запрос можно сохранить в очередь.</div>' : ""}<form id="ai-form" class="ai-input"><label hidden for="ai-text">Сообщение помощнику</label><textarea id="ai-text" placeholder="Например: вчера кофе 250 и продукты 1 380" maxlength="4096">${esc(aiText)}</textarea><p class="attachment" id="ai-attachment">${aiAttachment ? esc(aiAttachment.label) : ""}</p><div class="ai-tools"><div class="row">${btn("ai-photo", icon("photo"), "icon-button", 'aria-label="Приложить фото чека"')}${btn("ai-record", icon("mic"), "icon-button", 'aria-label="Записать голос"')}${aiAttachment ? btn("ai-clear", icon("close"), "icon-button", 'aria-label="Убрать вложение"') : ""}</div><button class="primary" type="submit">Отправить ${icon("arrowUp")}</button></div></form><p class="small spaced" id="ai-status">${queued ? `Запросов в очереди: ${queued}` : "Данные передаются модели только после отправки."}</p>${aiResults
+  return `<div class="assistant"><div class="assistant-intro"><span class="brand-mark">✧</span><p class="eyebrow">МЕНЬШЕ РУЧНОГО ВВОДА</p><h1>Расскажите, что потратили</h1><p class="small">Напишите, запишите голос или приложите чек. Помощник подготовит операции — вы сможете проверить их перед сохранением.</p><div class="suggestions">${["Вчера продукты 850 рублей", "Сколько потратили на кафе в этом месяце?"].map((x) => btn("suggestion", esc(x), "pill", `data-text="${esc(x)}"`)).join("")}</div></div>${!current.settings.connected ? '<div class="error-banner">Подключите синхронизацию в настройках для работы помощника. Введенный запрос можно сохранить в очередь.</div>' : ""}<form id="ai-form" class="ai-input"><label hidden for="ai-text">Сообщение помощнику</label><textarea id="ai-text" placeholder="Например: вчера кофе 250 и продукты 1 380" maxlength="4096">${esc(aiText)}</textarea><p class="attachment" id="ai-attachment">${aiAttachment ? esc(aiAttachment.label) : ""}</p><div class="ai-tools"><div class="row">${btn("ai-photo", icon("photo"), "icon-button", 'aria-label="Приложить фото чека"')}${btn("ai-record", icon("mic"), "icon-button", 'aria-label="Записать голос"')}${aiAttachment ? btn("ai-clear", icon("close"), "icon-button", 'aria-label="Убрать вложение"') : ""}</div><button class="primary" type="submit">Отправить ${icon("arrowUp")}</button></div></form><p class="small spaced" id="ai-status">${queued ? `Запросов в очереди: ${queued}` : "Данные передаются модели только после отправки."}</p>${aiResults
     .filter((x) => x.bookId === current.settings.bookId)
     .slice(-5)
     .reverse()
@@ -331,7 +390,7 @@ function render() {
   paintColors();
   if (view === "settings") offlineReady();
 }
-function modal(title, content, submit) {
+function modal(title, content, submit, cancel) {
   dialog.dataset.bookId = current.settings.bookId;
   dialog.innerHTML = `<div class="dialog-head"><h2>${title}</h2>${btn("close", icon("close"), "icon-button", 'aria-label="Закрыть"')}</div>${content}`;
   dialog.querySelectorAll("label").forEach((label, index) => {
@@ -350,6 +409,19 @@ function modal(title, content, submit) {
     .forEach((node) => node.setAttribute("role", "alert"));
   paintColors();
   if (!dialog.open) dialog.showModal();
+  dialog.oncancel = cancel
+    ? (event) => {
+        event.preventDefault();
+        cancel();
+      }
+    : null;
+  if (cancel)
+    dialog.querySelectorAll('[data-action="close"]').forEach((button) =>
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        cancel();
+      }),
+    );
   const form = dialog.querySelector("form");
   if (form && submit)
     form.addEventListener("submit", async (event) => {
@@ -398,7 +470,7 @@ function entryForm(entry) {
           account || current.state.accounts.find((a) => !a.deleted)?.id,
         categoryId: "",
         date: today(),
-        time: "",
+        time: clock(),
         note: "",
         tags: "",
         version: 0,
@@ -406,13 +478,37 @@ function entryForm(entry) {
         author: me?.user.id || "local",
         editor: me?.user.id || "local",
       };
+  let expanded = false;
+  const remember = () => {
+    draft = {
+      ...draft,
+      ...Object.fromEntries(new FormData(dialog.querySelector("form"))),
+    };
+  };
   const draw = () => {
     const cats = current.state.categories.filter(
       (c) => !c.deleted && c.kind === draft.kind,
     );
+    const shown = expanded ? cats : cats.slice(0, 6);
+    const selected = cats.find((c) => c.id === draft.categoryId);
+    if (!expanded && selected && !shown.includes(selected)) shown[5] = selected;
+    const quickDates = [0, 1, 2]
+      .map((days) => {
+        const date = new Date();
+        date.setDate(date.getDate() - days);
+        const value = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+        return btn(
+          "quick-date",
+          ["Сегодня", "Вчера", "Позавчера"][days],
+          `pill ${draft.date === value ? "active" : ""}`,
+          `data-date="${value}"`,
+        );
+      })
+      .join("");
     modal(
-      existing ? "Операция" : "Новая операция",
-      `<form id="entry-form"><div class="segmented">${[
+      existing ? "Изменить операцию" : "Новая операция",
+      `<form id="entry-form">
+      <div class="segmented">${[
         ["expense", "Расход"],
         ["income", "Доход"],
         ["transfer", "Перевод"],
@@ -422,15 +518,18 @@ function entryForm(entry) {
             "entry-kind",
             name,
             draft.kind === type ? "active" : "",
-            `data-kind="${type}"`,
+            `data-kind="${type}" aria-pressed="${draft.kind === type}"`,
           ),
         )
-        .join(
-          "",
-        )}</div><input class="amount-input" name="amount" inputmode="decimal" placeholder="0" value="${esc(draft.amount)}" aria-label="Сумма" required autocomplete="off"><p class="amount-currency">РОССИЙСКИЙ РУБЛЬ</p><div class="form-grid"><div><label for="entry-account">${draft.kind === "transfer" ? "Откуда" : "Счет"}</label><select id="entry-account" name="accountId">${opts(
+        .join("")}</div>
+      <input class="amount-input" name="amount" inputmode="decimal" enterkeyhint="done" placeholder="0" value="${esc(draft.amount)}" aria-label="Сумма" required autocomplete="off"><p class="amount-currency">РОССИЙСКИЙ РУБЛЬ</p>
+      <div class="row between field-heading"><label for="entry-account">${draft.kind === "transfer" ? "Откуда" : "Счет"}</label>${btn("entry-new-account", icon("plus") + "Новый счет", "text-button")}</div><select id="entry-account" name="accountId">${opts(
         current.state.accounts.filter((x) => !x.deleted),
         draft.accountId,
-      )}</select></div><div><label for="entry-date">Дата</label><input id="entry-date" name="date" type="date" value="${esc(draft.date)}" required></div></div>${
+      )}</select>
+      <div class="form-grid"><div><label for="entry-date">Дата</label><input id="entry-date" name="date" type="date" value="${esc(draft.date)}" required></div><div><label for="entry-time">Время</label><input id="entry-time" name="time" type="time" step="60" value="${esc(draft.time || "")}"></div></div>
+      <div class="quick-dates">${quickDates}</div>
+      ${
         draft.kind === "transfer"
           ? `<label for="entry-to">Куда</label><select id="entry-to" name="toAccountId"><option value="">Выберите счет</option>${opts(
               current.state.accounts.filter(
@@ -438,22 +537,18 @@ function entryForm(entry) {
               ),
               draft.toAccountId,
             )}</select>`
-          : `<label>Категория</label><input type="hidden" name="categoryId" value="${esc(draft.categoryId || "")}"><div class="categories-grid">${cats.map((c) => btn("choose-category", `${coloredIcon(c)}${esc(c.name)}`, `category-choice ${draft.categoryId === c.id ? "selected" : ""}`, `data-id="${c.id}"`)).join("")}</div>`
-      }<div class="quick-dates">${[0, 1, 2]
-        .map((days) => {
-          const date = new Date();
-          date.setDate(date.getDate() - days);
-          const value = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-          return btn(
-            "quick-date",
-            ["Сегодня", "Вчера", "Позавчера"][days],
-            `pill ${draft.date === value ? "active" : ""}`,
-            `data-date="${value}"`,
-          );
-        })
-        .join(
-          "",
-        )}</div><details ${draft.note || draft.tags ? "open" : ""}><summary>Комментарий и теги</summary><label for="entry-note">Комментарий</label><textarea id="entry-note" name="note" maxlength="4096">${esc(draft.note)}</textarea><label for="entry-tags">Теги</label><input id="entry-tags" name="tags" value="${esc(draft.tags)}" maxlength="512"></details><p class="form-error" role="alert"></p><div class="form-actions">${existing ? btn("delete-entry", icon("trash"), "danger", `data-id="${draft.id}" aria-label="Удалить операцию"`) : ""}<button class="primary" type="submit">Сохранить</button></div></form>`,
+          : `
+        <div class="row between field-heading"><label>Категория</label>${btn("entry-new-category", icon("plus") + "Новая категория", "text-button")}</div>
+        <input type="hidden" name="categoryId" value="${esc(draft.categoryId || "")}">
+        ${expanded && cats.length > 6 ? '<input id="category-search" type="search" placeholder="Найти категорию" aria-label="Поиск категории">' : ""}
+        <div class="categories-grid">${shown.map((c) => btn("choose-category", `${coloredIcon(c)}${esc(c.name)}`, `category-choice ${draft.categoryId === c.id ? "selected" : ""}`, `data-id="${c.id}" aria-pressed="${draft.categoryId === c.id}"`)).join("")}</div>
+        <p class="small" id="category-empty" hidden>Категория не найдена. Можно создать новую.</p>
+        ${cats.length > 6 ? btn("entry-more-categories", expanded ? "Свернуть категории" : `Все категории (${cats.length})`, "secondary full", `aria-expanded="${expanded}"`) : ""}
+      `
+      }
+      <details ${draft.note || draft.tags ? "open" : ""}><summary>Комментарий и теги</summary><label for="entry-note">Комментарий</label><textarea id="entry-note" name="note" maxlength="4096">${esc(draft.note)}</textarea><label for="entry-tags">Теги</label><input id="entry-tags" name="tags" value="${esc(draft.tags)}" maxlength="512"></details>
+      <p class="form-error" role="alert"></p><div class="form-actions">${existing ? btn("delete-entry", icon("trash"), "danger", `data-id="${draft.id}" aria-label="Удалить операцию"`) : ""}<button class="primary" type="submit">Сохранить</button></div>
+    </form>`,
       async (data) => {
         const item = {
           ...draft,
@@ -462,6 +557,7 @@ function entryForm(entry) {
           categoryId: draft.kind === "transfer" ? "" : data.get("categoryId"),
           toAccountId: draft.kind === "transfer" ? data.get("toAccountId") : "",
           date: data.get("date"),
+          time: data.get("time") || "",
           note: data.get("note") || "",
           tags: data.get("tags") || "",
         };
@@ -469,48 +565,143 @@ function entryForm(entry) {
         await db.save("entry", item, bookId);
         dialog.close();
         await refresh();
-        toast("Сохранено на устройстве");
+        toast(existing ? "Изменения сохранены" : "Сохранено на устройстве");
         backgroundSync();
       },
     );
     dialog.querySelectorAll('[data-action="entry-kind"]').forEach((button) =>
       button.addEventListener("click", () => {
-        const values = Object.fromEntries(
-          new FormData(dialog.querySelector("form")),
-        );
-        draft = {
-          ...draft,
-          ...values,
-          kind: button.dataset.kind,
-          categoryId: "",
-        };
+        remember();
+        draft.kind = button.dataset.kind;
+        draft.categoryId = "";
         draw();
       }),
     );
-    dialog.querySelectorAll('[data-action="quick-date"]').forEach((button) => {
+    dialog.querySelectorAll('[data-action="quick-date"]').forEach((button) =>
       button.addEventListener("click", () => {
         dialog.querySelector("[name=date]").value = button.dataset.date;
         dialog
           .querySelectorAll(".quick-dates button")
           .forEach((el) => el.classList.toggle("active", el === button));
-      });
-    });
+      }),
+    );
     dialog
       .querySelectorAll('[data-action="choose-category"]')
       .forEach((button) =>
         button.addEventListener("click", () => {
           dialog.querySelector("[name=categoryId]").value = button.dataset.id;
-          dialog
-            .querySelectorAll(".category-choice")
-            .forEach((el) => el.classList.toggle("selected", el === button));
+          dialog.querySelectorAll(".category-choice").forEach((el) => {
+            el.classList.toggle("selected", el === button);
+            el.setAttribute("aria-pressed", String(el === button));
+          });
         }),
       );
+    dialog
+      .querySelector('[data-action="entry-more-categories"]')
+      ?.addEventListener("click", () => {
+        remember();
+        expanded = !expanded;
+        draw();
+      });
+    dialog.querySelector("#entry-account").addEventListener("change", () => {
+      if (draft.kind !== "transfer") return;
+      remember();
+      if (draft.toAccountId === draft.accountId) draft.toAccountId = "";
+      draw();
+    });
+    dialog
+      .querySelector('[data-action="entry-new-account"]')
+      .addEventListener("click", () => {
+        remember();
+        catalogForm("account", null, {
+          cancel: draw,
+          saved: (account) => {
+            if (draft.kind === "transfer") draft.toAccountId = account.id;
+            else draft.accountId = account.id;
+            draw();
+          },
+        });
+      });
+    dialog
+      .querySelector('[data-action="entry-new-category"]')
+      ?.addEventListener("click", () => {
+        remember();
+        catalogForm("category", null, {
+          kind: draft.kind,
+          cancel: draw,
+          saved: (category) => {
+            draft.categoryId = category.id;
+            draw();
+          },
+        });
+      });
+    dialog
+      .querySelector("#category-search")
+      ?.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          event.target.blur();
+        }
+      });
+    dialog
+      .querySelector("#category-search")
+      ?.addEventListener("input", (event) => {
+        let count = 0;
+        const query = event.target.value.trim().toLocaleLowerCase();
+        dialog.querySelectorAll(".category-choice").forEach((button) => {
+          button.hidden = !categoryInfo(button.dataset.id)
+            .name.toLocaleLowerCase()
+            .includes(query);
+          if (!button.hidden) count++;
+        });
+        dialog.querySelector("#category-empty").hidden = count > 0;
+      });
   };
   draw();
   if (!existing)
     setTimeout(() => dialog.querySelector("[name=amount]")?.focus(), 50);
 }
 const iconNames = {
+  apple: "Фрукты",
+  bread: "Хлеб",
+  pizza: "Пицца",
+  cake: "Торт",
+  bottle: "Напитки",
+  restaurant: "Ресторан",
+  baby: "Дети",
+  family: "Семья",
+  gift: "Подарки",
+  flowers: "Цветы",
+  beauty: "Красота",
+  scissors: "Парикмахерская",
+  dumbbell: "Спорт",
+  football: "Футбол",
+  music: "Музыка",
+  cinema: "Кино",
+  camera: "Фотография",
+  beach: "Путешествия",
+  hotel: "Отель",
+  world: "За границей",
+  fuel: "Бензин",
+  bike: "Велосипед",
+  train: "Поезд",
+  parking: "Парковка",
+  ship: "Корабль",
+  bank: "Банк",
+  cash: "Наличные",
+  coins: "Сбережения",
+  card: "Карта",
+  briefcase: "Работа",
+  computer: "Компьютер",
+  phone: "Телефон",
+  wifi: "Интернет",
+  bulb: "Электричество",
+  water: "Вода",
+  hammer: "Стройка",
+  charity: "Благотворительность",
+  doctor: "Врач",
+  star: "Избранное",
+
   basket: "Продукты",
   cup: "Кафе",
   bus: "Транспорт",
@@ -598,10 +789,163 @@ const palette = [
   "#87b3d6",
   "#accbe3",
   "#cddfec",
+  "#881111",
+  "#b61616",
+  "#e31c1c",
+  "#ea5353",
+  "#f08989",
+  "#f7bfbf",
+  "#883911",
+  "#b64b16",
+  "#e35e1c",
+  "#ea8553",
+  "#f0ab89",
+  "#f7d2bf",
+  "#886011",
+  "#b68116",
+  "#e3a11c",
+  "#eab753",
+  "#f0ce89",
+  "#f7e5bf",
+  "#888811",
+  "#b6b616",
+  "#e3e31c",
+  "#eaea53",
+  "#f0f089",
+  "#f7f7bf",
+  "#608811",
+  "#81b616",
+  "#a1e31c",
+  "#b7ea53",
+  "#cef089",
+  "#e5f7bf",
+  "#398811",
+  "#4bb616",
+  "#5ee31c",
+  "#85ea53",
+  "#abf089",
+  "#d2f7bf",
+  "#118811",
+  "#16b616",
+  "#1ce31c",
+  "#53ea53",
+  "#89f089",
+  "#bff7bf",
+  "#118839",
+  "#16b64b",
+  "#1ce35e",
+  "#53ea85",
+  "#89f0ab",
+  "#bff7d2",
+  "#118860",
+  "#16b681",
+  "#1ce3a1",
+  "#53eab7",
+  "#89f0ce",
+  "#bff7e5",
+  "#118888",
+  "#16b6b6",
+  "#1ce3e3",
+  "#53eaea",
+  "#89f0f0",
+  "#bff7f7",
+  "#116088",
+  "#1681b6",
+  "#1ca1e3",
+  "#53b7ea",
+  "#89cef0",
+  "#bfe5f7",
+  "#113988",
+  "#164bb6",
+  "#1c5ee3",
+  "#5385ea",
+  "#89abf0",
+  "#bfd2f7",
+  "#111188",
+  "#1616b6",
+  "#1c1ce3",
+  "#5353ea",
+  "#8989f0",
+  "#bfbff7",
+  "#391188",
+  "#4b16b6",
+  "#5e1ce3",
+  "#8553ea",
+  "#ab89f0",
+  "#d2bff7",
+  "#601188",
+  "#8116b6",
+  "#a11ce3",
+  "#b753ea",
+  "#ce89f0",
+  "#e5bff7",
+  "#881188",
+  "#b616b6",
+  "#e31ce3",
+  "#ea53ea",
+  "#f089f0",
+  "#f7bff7",
+  "#881160",
+  "#b61681",
+  "#e31ca1",
+  "#ea53b7",
+  "#f089ce",
+  "#f7bfe5",
+  "#881139",
+  "#b6164b",
+  "#e31c5e",
+  "#ea5385",
+  "#f089ab",
+  "#f7bfd2",
+  "#141414",
+  "#232323",
+  "#373737",
+  "#4b4b4b",
+  "#5f5f5f",
+  "#737373",
+  "#878787",
+  "#9b9b9b",
+  "#b4b4b4",
+  "#c8c8c8",
+  "#dcdcdc",
+  "#f0f0f0",
+  "#ff3e36",
+  "#b08bc0",
+  "#ec6db7",
+  "#8e9782",
+  "#514535",
+  "#253747",
+  "#e5a0e8",
+  "#ff7380",
+  "#46b7cf",
+  "#435ac2",
+  "#d59c68",
+  "#dbe6bc",
+  "#c5c8ce",
+];
+const favoriteColors = [
+  "#ff3e36",
+  "#ff8b36",
+  "#ffbd1c",
+  "#7dad43",
+  "#58b8a2",
+  "#6598c5",
+  "#b08bc0",
+  "#ec6db7",
+  "#8e9782",
+  "#514535",
+  "#253747",
+  "#e5a0e8",
+  "#ff7380",
+  "#46b7cf",
+  "#435ac2",
+  "#d59c68",
+  "#dbe6bc",
+  "#c5c8ce",
 ];
 const colorChoice = (value, selected) =>
   `<button type="button" class="color-choice" data-swatch="${value}" aria-label="Цвет ${value}" aria-pressed="${value === selected}"></button>`;
-function catalogForm(entity, id) {
+function catalogForm(entity, id, context = {}) {
   const bookId = current.settings.bookId;
   const isAccount = entity === "account";
   const source = isAccount ? current.state.accounts : current.state.categories;
@@ -615,7 +959,11 @@ function catalogForm(entity, id) {
         deleted: false,
         ...(isAccount
           ? { opening: "0.00" }
-          : { kind: "expense", color: colors[0], icon: "dots" }),
+          : {
+              kind: context.kind || "expense",
+              color: colors[0],
+              icon: "dots",
+            }),
       };
   modal(
     existing
@@ -623,7 +971,7 @@ function catalogForm(entity, id) {
       : isAccount
         ? "Новый счет"
         : "Новая категория",
-    `<form><label for="catalog-name">Название</label><input id="catalog-name" name="name" value="${esc(item.name)}" maxlength="80" required>${isAccount ? `<label>Начальный остаток</label><input name="opening" inputmode="decimal" value="${esc(item.opening)}" required>` : `<label>Тип</label><select name="kind" ${existing ? "disabled" : ""}><option value="expense" ${item.kind === "expense" ? "selected" : ""}>Расходы</option><option value="income" ${item.kind === "income" ? "selected" : ""}>Доходы</option></select><input type="hidden" name="color" value="${esc(item.color)}"><input type="hidden" name="icon" value="${esc(item.icon)}"><label>Иконка</label><div class="icon-picker" role="group" aria-label="Иконка категории">${[...new Set(icons)].map((x) => `<button type="button" class="icon-choice" data-icon="${x}" aria-label="${iconNames[x]}" aria-pressed="${x === item.icon}">${icon(x)}</button>`).join("")}</div><label>Цвет</label><div class="color-strip" role="group" aria-label="Цвет категории">${["#e5a0e8", "#514535", "#ff4550", "#ff3e36", "#ec6db7", "#ffbd1c", "#7dad43", "#58b8a2"].map((x) => colorChoice(x, item.color)).join("")}</div><details class="color-details"><summary>Больше цветов</summary><div class="color-palette" role="group" aria-label="Палитра цветов">${palette.map((x) => colorChoice(x, item.color)).join("")}</div><label>Свой цвет<input type="color" id="custom-color" value="${esc(item.color)}"></label></details>`}<p class="form-error" role="alert"></p><div class="form-actions">${existing ? btn("archive-catalog", "В архив", "danger", `data-id="${item.id}" data-entity="${entity}"`) : ""}<button class="primary" type="submit">Сохранить</button></div></form>`,
+    `<form><label for="catalog-name">Название</label><div class="row catalog-name">${isAccount ? "" : `<span id="catalog-preview" class="category-icon" data-color="${esc(item.color)}">${icon(item.icon)}</span>`}<input id="catalog-name" name="name" value="${esc(item.name)}" maxlength="80" required></div>${isAccount ? `<label>Начальный остаток</label><input name="opening" inputmode="decimal" value="${esc(item.opening)}" required>` : `<label>Тип</label><select name="kind" ${existing || context.kind ? "disabled" : ""}><option value="expense" ${item.kind === "expense" ? "selected" : ""}>Расходы</option><option value="income" ${item.kind === "income" ? "selected" : ""}>Доходы</option></select><input type="hidden" name="color" value="${esc(item.color)}"><input type="hidden" name="icon" value="${esc(item.icon)}"><label for="icon-search">Значок</label><input id="icon-search" type="search" placeholder="Например: кафе, транспорт, спорт" aria-label="Поиск значка"><div class="icon-picker" role="group" aria-label="Иконка категории">${[...new Set(icons)].map((x, index) => `<button type="button" class="icon-choice" data-icon="${x}" data-index="${index}" aria-label="${iconNames[x]}" title="${iconNames[x]}" aria-pressed="${x === item.icon}" ${index >= 16 && x !== item.icon ? "hidden" : ""}>${icon(x)}</button>`).join("")}</div><p class="small" id="icon-empty" hidden>Значок не найден. Попробуйте другое название.</p>${btn("more-icons", `Все значки (${new Set(icons).size})`, "secondary full", 'aria-expanded="false"')}<label>Цвет</label><div class="color-strip" role="group" aria-label="Цвет категории">${favoriteColors.map((x) => colorChoice(x, item.color)).join("")}</div><details class="color-details"><summary>Больше цветов</summary><p class="small">${palette.length} готовых оттенков</p><div class="color-palette" role="group" aria-label="Палитра цветов">${palette.map((x) => colorChoice(x, item.color)).join("")}</div><label>Свой цвет<input type="color" id="custom-color" value="${esc(item.color)}"></label></details>`}<p class="form-error" role="alert"></p><div class="form-actions">${existing ? btn("archive-catalog", "В архив", "danger", `data-id="${item.id}" data-entity="${entity}"`) : ""}${context.cancel ? btn("close", "Назад к операции", "secondary") : ""}<button class="primary" type="submit">Сохранить</button></div></form>`,
     async (data) => {
       const next = { ...item, name: data.get("name").trim() };
       if (!next.name) throw Error("Укажите название");
@@ -644,15 +992,61 @@ function catalogForm(entity, id) {
         next.icon = data.get("icon");
       }
       await db.save(entity, next, bookId);
-      dialog.close();
       await refresh();
+      if (context.saved) context.saved(next);
+      else dialog.close();
       backgroundSync();
     },
+    context.cancel,
   );
   if (!isAccount) {
+    let allIcons = false;
+    const filterIcons = () => {
+      const query = dialog
+        .querySelector("#icon-search")
+        .value.trim()
+        .toLocaleLowerCase();
+      let visible = 0;
+      dialog.querySelectorAll("[data-icon]").forEach((button) => {
+        const selected = button.getAttribute("aria-pressed") === "true";
+        button.hidden = !(
+          (query ||
+            allIcons ||
+            Number(button.dataset.index) < 16 ||
+            selected) &&
+          `${iconNames[button.dataset.icon]} ${button.dataset.icon}`
+            .toLocaleLowerCase()
+            .includes(query)
+        );
+        if (!button.hidden) visible++;
+      });
+      dialog.querySelector("#icon-empty").hidden = visible > 0;
+    };
+    dialog
+      .querySelector("#icon-search")
+      .addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          event.target.blur();
+        }
+      });
+    dialog.querySelector("#icon-search").addEventListener("input", filterIcons);
+    dialog
+      .querySelector('[data-action="more-icons"]')
+      .addEventListener("click", (event) => {
+        allIcons = !allIcons;
+        event.currentTarget.textContent = allIcons
+          ? "Основные значки"
+          : `Все значки (${new Set(icons).size})`;
+        event.currentTarget.setAttribute("aria-expanded", String(allIcons));
+        filterIcons();
+      });
     dialog.querySelectorAll("[data-icon]").forEach((button) =>
       button.addEventListener("click", () => {
         dialog.querySelector("[name=icon]").value = button.dataset.icon;
+        dialog.querySelector("#catalog-preview").innerHTML = icon(
+          button.dataset.icon,
+        );
         dialog
           .querySelectorAll("[data-icon]")
           .forEach((el) =>
@@ -662,6 +1056,8 @@ function catalogForm(entity, id) {
     );
     const chooseColor = (value) => {
       dialog.querySelector("[name=color]").value = value;
+      dialog.querySelector("#catalog-preview").dataset.color = value;
+      paintColors();
       dialog
         .querySelectorAll("[data-swatch]")
         .forEach((el) =>
@@ -772,7 +1168,7 @@ async function connect() {
   });
   await refresh();
   await sync();
-  toast("Общий учет подключен");
+  toast("Синхронизация подключена");
 }
 async function loadMe() {
   try {
@@ -876,40 +1272,184 @@ async function conflicts() {
       .join("") || "<p>Конфликтов нет</p>",
   );
 }
-async function importFile(file) {
-  if (!current.settings.connected)
-    throw Error("Импорт XLSX требует подключенного общего учета");
-  if (file.size > 10 * 1024 * 1024) throw Error("Файл больше 10 MiB");
-  await sync();
-  const response = await fetch(`/api/books/${current.settings.bookId}/import`, {
-    method: "POST",
-    body: file,
-    signal: AbortSignal.timeout(30000),
-  });
-  const proposal = await response.json();
-  if (!response.ok) throw Error(proposal.error);
-  if (proposal.applied) {
-    toast("Этот файл уже импортирован");
-    return;
-  }
-  modal(
-    "Проверка импорта",
-    `<p class="small">Операций: ${proposal.entries.length}. Новых счетов: ${proposal.newAccounts}, категорий: ${proposal.newCategories}.</p>${proposal.errors.length ? `<div class="error-banner spaced">${proposal.errors.map(esc).join("<br>")}</div>` : ""}<form><div class="receipt-lines spaced">${proposal.entries.map((e) => `<div>${esc(e.date)} · ${esc(e.amount)} ₽ · ${esc(e.note || e.kind)}${proposal.duplicates.includes(e.id) ? `<label><input name="duplicates" type="checkbox" value="${e.id}"> Добавить возможный повтор</label>` : ""}</div>`).join("")}</div><p class="form-error"></p><button class="primary full spaced" type="submit" ${proposal.errors.length ? "disabled" : ""}>Импортировать</button></form>`,
-    async (data) => {
-      const result = await api(
-        `/api/books/${current.settings.bookId}/import/${proposal.id}`,
-        { includeDuplicates: data.getAll("duplicates") },
-      );
-      dialog.close();
-      await sync();
-      await refresh();
-      toast(
-        result.alreadyApplied
-          ? "Файл уже импортирован"
-          : `Добавлено: ${result.imported}`,
-      );
-    },
+const fileJSON = (value) =>
+  JSON.stringify(value, (key, item) =>
+    ["_pending", "_issue"].includes(key) ? undefined : item,
   );
+async function fileRequest(path, options) {
+  if (!navigator.onLine)
+    throw Error(
+      "Для XLSX нужен доступ к серверу. Локальная резервная копия JSON работает без сети.",
+    );
+  let response;
+  try {
+    response = await fetch(path, {
+      ...options,
+      signal: AbortSignal.timeout(30000),
+    });
+  } catch {
+    throw Error(
+      "Сервер обработки XLSX недоступен. Повторите после подключения к сети.",
+    );
+  }
+  if (!response.ok) {
+    let message = "Не удалось обработать XLSX";
+    try {
+      message = (await response.json()).error || message;
+    } catch {}
+    throw Error(message);
+  }
+  return response;
+}
+async function exportFile() {
+  const local = await db.load();
+  toast("Готовим XLSX…");
+  const response = await fileRequest("/api/local-files/export", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: fileJSON(local.state),
+  });
+  download(await response.blob(), "finance-" + today() + ".xlsx");
+}
+async function importFile(file) {
+  if (importFile.busy) throw Error("Другой файл еще обрабатывается");
+  if (file.size > 10 * 1024 * 1024) throw Error("Файл больше 10 MiB");
+  importFile.busy = true;
+  try {
+    if (current.settings.connected) await sync();
+    const local = await db.load(),
+      bookId = local.settings.bookId,
+      connected = local.settings.connected;
+    const expectedState = JSON.stringify(local.state);
+    toast("Читаем XLSX…");
+    let response;
+    if (connected) {
+      if (local.pending.length)
+        throw Error(
+          "Перед импортом отправьте изменения и разрешите конфликты синхронизации.",
+        );
+      response = await fileRequest(`/api/books/${bookId}/import`, {
+        method: "POST",
+        body: file,
+      });
+    } else {
+      const form = new FormData();
+      form.set("file", file);
+      form.set(
+        "state",
+        fileJSON({
+          accounts: local.state.accounts,
+          categories: local.state.categories,
+        }),
+      );
+      response = await fileRequest("/api/local-files/preview", {
+        method: "POST",
+        body: form,
+      });
+    }
+    const proposal = await response.json();
+    if (
+      proposal.applied ||
+      (!connected &&
+        (await db.meta(`local-import:${bookId}:${proposal.fileHash}`)))
+    ) {
+      toast("Этот файл уже импортирован");
+      return;
+    }
+    if (!connected) {
+      if (!/^[a-f0-9]{64}$/.test(proposal.fileHash))
+        throw Error("Некорректный ответ сервера импорта");
+      const counts = new Map();
+      for (const entry of local.state.entries.filter((x) => !x.deleted)) {
+        const key = entrySignature(entry);
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+      proposal.duplicates = [];
+      for (const entry of proposal.entries) {
+        const key = entrySignature(entry),
+          count = counts.get(key) || 0;
+        if (count) {
+          proposal.duplicates.push(entry.id);
+          counts.set(key, count - 1);
+        }
+      }
+    }
+    if ((await db.meta("settings")).bookId !== bookId)
+      throw Error("Книга переключена. Откройте файл заново.");
+    const catalogs = {
+      accounts: [...local.state.accounts],
+      categories: [...local.state.categories],
+    };
+    for (const command of proposal.commands)
+      if (command.entity !== "entry")
+        catalogs[command.entity === "account" ? "accounts" : "categories"].push(
+          command.data,
+        );
+    const label = (entry) =>
+      entry.kind === "transfer"
+        ? catalogs.accounts.find((x) => x.id === entry.accountId)?.name +
+          " → " +
+          catalogs.accounts.find((x) => x.id === entry.toAccountId)?.name
+        : catalogs.categories.find((x) => x.id === entry.categoryId)?.name ||
+          "Категория";
+    modal(
+      "Проверка импорта",
+      `<p class="small">${esc(file.name)} · ${proposal.entries.length} операций. Новых счетов: ${proposal.newAccounts}, категорий: ${proposal.newCategories}. Возможных повторов: ${proposal.duplicates.length}.</p>${proposal.errors.length ? `<div class="error-banner spaced">${proposal.errors.map(esc).join("<br>")}</div>` : ""}<form><div class="receipt-lines spaced">${proposal.entries.map((entry) => `<div><div class="row between"><span>${esc(entry.date)}${entry.time ? " · " + esc(entry.time) : ""}</span><strong>${rub(cents(entry.amount))}</strong></div><p>${esc(label(entry))}</p>${entry.note ? `<p class="small">${esc(entry.note)}</p>` : ""}${proposal.duplicates.includes(entry.id) ? `<label><input name="duplicates" type="checkbox" value="${entry.id}">Возможный повтор — добавить еще раз</label>` : ""}</div>`).join("")}</div><p class="form-error" role="alert"></p><button class="primary full spaced" type="submit" ${proposal.errors.length ? "disabled" : ""}>Импортировать</button></form>`,
+      async (data) => {
+        if (proposal.errors.length)
+          throw Error("Сначала исправьте ошибки файла");
+        const settings = await db.meta("settings");
+        if (settings.bookId !== bookId || settings.connected !== connected)
+          throw Error(
+            "Книга или режим синхронизации изменились. Откройте файл заново.",
+          );
+        let result;
+        if (connected) {
+          result = await api(`/api/books/${bookId}/import/${proposal.id}`, {
+            includeDuplicates: data.getAll("duplicates"),
+          });
+          await sync();
+        } else {
+          const included = new Set(data.getAll("duplicates"));
+          const commands = proposal.commands.filter(
+            (command) =>
+              command.entity !== "entry" ||
+              !proposal.duplicates.includes(command.data.id) ||
+              included.has(command.data.id),
+          );
+          const entries = commands.filter((x) => x.entity === "entry");
+          const targetState = {
+            ...catalogs,
+            entries: [...local.state.entries, ...entries.map((x) => x.data)],
+          };
+          if (
+            targetState.accounts.length > 100 ||
+            targetState.categories.length > 500 ||
+            targetState.entries.length > 50000
+          )
+            throw Error(
+              "Лимит книги: 100 счетов, 500 категорий, 50 000 операций",
+            );
+          for (const entry of entries) validateEntry(entry.data, targetState);
+          result = await db.saveMany(
+            commands.map((x) => ({ entity: x.entity, data: x.data })),
+            bookId,
+            { hash: proposal.fileHash, expectedState, count: entries.length },
+          );
+        }
+        dialog.close();
+        await refresh();
+        backgroundSync();
+        toast(
+          result.alreadyApplied
+            ? "Файл уже импортирован"
+            : `Добавлено: ${result.imported}`,
+        );
+      },
+    );
+  } finally {
+    importFile.busy = false;
+  }
 }
 async function processAI() {
   if (
@@ -983,19 +1523,26 @@ async function aiReview(id, asOne = false) {
     `<form>${saved.result.receipt && draft.length > 1 ? btn("receipt-one", "Сохранить одной суммой", "secondary full") : ""}<div class="receipt-lines">${draft
       .map(
         (e, i) =>
-          `<div><p>${esc(e.note || "Операция " + (i + 1))}</p><div class="form-grid"><div><label>Сумма</label><input name="amount${i}" inputmode="decimal" value="${esc(e.amount)}" required></div><div><label>Дата</label><input name="date${i}" type="date" value="${esc(e.date)}" required></div></div><label>Категория</label><select name="category${i}"><option value="">Выберите категорию</option>${opts(
-            current.state.categories.filter(
-              (x) => !x.deleted && x.kind === e.kind,
-            ),
-            e.categoryId,
-          )}</select><label>Счет</label><select name="account${i}">${opts(
+          `<div><p>${esc(e.note || "Операция " + (i + 1))}</p><label>Сумма</label><input name="amount${i}" inputmode="decimal" value="${esc(e.amount)}" required><div class="form-grid"><div><label>Дата</label><input name="date${i}" type="date" value="${esc(e.date)}" required></div><div><label>Время</label><input name="time${i}" type="time" value="${esc(e.time || "")}" step="60"></div></div><label>${e.kind === "transfer" ? "Откуда" : "Счет"}</label><select name="account${i}">${opts(
             current.state.accounts.filter((x) => !x.deleted),
             e.accountId,
-          )}</select></div>`,
+          )}</select>${
+            e.kind === "transfer"
+              ? `<label>Куда</label><select name="toAccount${i}">${opts(
+                  current.state.accounts.filter((x) => !x.deleted),
+                  e.toAccountId,
+                )}</select>`
+              : `<label>Категория</label><select name="category${i}"><option value="">Выберите категорию</option>${opts(
+                  current.state.categories.filter(
+                    (x) => !x.deleted && x.kind === e.kind,
+                  ),
+                  e.categoryId,
+                )}</select>`
+          }</div>`,
       )
       .join(
         "",
-      )}</div><p class="form-error"></p><div class="form-actions"><button class="primary" type="submit">Сохранить ${draft.length} операций</button></div></form>`,
+      )}</div><p class="form-error"></p><div class="form-actions"><button class="primary" type="submit">Сохранить (${draft.length})</button></div></form>`,
     async (data) => {
       let total = 0;
       for (let i = 0; i < draft.length; i++) {
@@ -1003,8 +1550,10 @@ async function aiReview(id, asOne = false) {
         e.amount = decimal(cents(data.get("amount" + i)));
         total += cents(e.amount);
         e.date = data.get("date" + i);
+        e.time = data.get("time" + i) || "";
         e.accountId = data.get("account" + i);
-        e.categoryId = data.get("category" + i);
+        e.categoryId = e.kind === "transfer" ? "" : data.get("category" + i);
+        e.toAccountId = e.kind === "transfer" ? data.get("toAccount" + i) : "";
         e.note ||= "";
         e.tags ||= "";
         validateEntry(e, current.state);
@@ -1154,7 +1703,9 @@ document.addEventListener("click", (event) => {
         case "delete-entry":
           if (
             confirm(
-              "Удалить операцию? Изменение будет отправлено участникам книги.",
+              current.settings.connected
+                ? "Удалить операцию? Изменение будет отправлено участникам книги."
+                : "Удалить операцию из локального учета?",
             )
           ) {
             const item = current.state.entries.find(
@@ -1495,20 +2046,18 @@ document.addEventListener("click", (event) => {
           break;
         }
         case "import":
+          if (!navigator.onLine)
+            throw Error(
+              "Для разбора XLSX нужен сервер. Повторите после подключения к сети.",
+            );
           chooseFile(".xlsx", importFile);
           break;
         case "export":
-          if (!current.settings.connected)
-            throw Error(
-              "XLSX выгружается сервером. Для офлайн-копии используйте JSON.",
-            );
-          await sync();
-          {
-            const response = await fetch(
-              `/api/books/${current.settings.bookId}/export`,
-            );
-            if (!response.ok) throw Error("Не удалось выгрузить файл");
-            download(await response.blob(), "finance-" + today() + ".xlsx");
+          target.disabled = true;
+          try {
+            await exportFile();
+          } finally {
+            target.disabled = false;
           }
           break;
         case "suggestion":
@@ -1548,7 +2097,7 @@ document.addEventListener("input", (event) => {
     query = event.target.value;
     document.querySelector("#entries-list").innerHTML = entryList();
     document.querySelector("#list-total").textContent =
-      selectedEntries().length + " записей";
+      "Записей: " + selectedEntries().length;
   }
 });
 document.addEventListener("change", (event) => {
@@ -1667,7 +2216,10 @@ async function start() {
       );
     }
   } catch (error) {
-    toast("Офлайн-кеш не готов: " + error.message);
+    console.info("Offline cache unavailable", error);
+    toast(
+      "Офлайн-запуск пока недоступен. Проверьте соединение и настройки браузера.",
+    );
   }
   setTimeout(() => {
     backgroundSync();

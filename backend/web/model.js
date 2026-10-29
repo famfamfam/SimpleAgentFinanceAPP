@@ -62,6 +62,45 @@ export const icons = [
   "car",
   "medical",
   "shoe",
+  "apple",
+  "bread",
+  "pizza",
+  "cake",
+  "bottle",
+  "restaurant",
+  "baby",
+  "family",
+  "gift",
+  "flowers",
+  "beauty",
+  "scissors",
+  "dumbbell",
+  "football",
+  "music",
+  "cinema",
+  "camera",
+  "beach",
+  "hotel",
+  "world",
+  "fuel",
+  "bike",
+  "train",
+  "parking",
+  "ship",
+  "bank",
+  "cash",
+  "coins",
+  "card",
+  "briefcase",
+  "computer",
+  "phone",
+  "wifi",
+  "bulb",
+  "water",
+  "hammer",
+  "charity",
+  "doctor",
+  "star",
 ];
 export function initialState() {
   return {
@@ -108,6 +147,10 @@ const currency = new Intl.NumberFormat("ru-RU", {
 });
 export function rub(value) {
   return currency.format(value / 100);
+}
+export function clock() {
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
 }
 export function today() {
   const d = new Date();
@@ -161,6 +204,8 @@ export function validateEntry(e, state) {
     new Date(e.date + "T12:00:00Z").toISOString().slice(0, 10) !== e.date
   )
     throw Error("Проверьте дату");
+  if (e.time && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(e.time))
+    throw Error("Укажите время в формате ЧЧ:ММ");
   if (!state.accounts.some((a) => a.id === e.accountId && !a.deleted))
     throw Error("Выберите счет");
   if (e.kind === "transfer") {
@@ -177,4 +222,20 @@ export function validateEntry(e, state) {
     throw Error("Выберите категорию");
   if (e.note.length > 4096 || e.tags.length > 512)
     throw Error("Слишком длинный комментарий или теги");
+}
+
+export function entrySignature(entry) {
+  return [
+    "kind",
+    "amount",
+    "accountId",
+    "toAccountId",
+    "categoryId",
+    "date",
+    "time",
+    "note",
+    "tags",
+  ]
+    .map((key) => entry[key] || "")
+    .join("\0");
 }

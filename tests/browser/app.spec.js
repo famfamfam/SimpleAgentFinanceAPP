@@ -285,7 +285,7 @@ test("registration waits for recovery key acknowledgement and the key restores t
   await ready(page);
   await page.getByRole("link", { name: "Настройки", exact: true }).click();
   await page
-    .getByRole("button", { name: "Подключить общий учет", exact: true })
+    .getByRole("button", { name: "Подключить синхронизацию", exact: true })
     .click();
   await page
     .getByLabel("Как вас называть?", { exact: true })
@@ -343,6 +343,10 @@ test("reference category palette persists and draws solid circular icons", async
     .getByRole("group", { name: "Палитра цветов", exact: true })
     .getByRole("button", { name: "Цвет #ffaa65", exact: true })
     .click();
+  await expect(page.locator("#catalog-preview")).toHaveCSS(
+    "background-color",
+    "rgb(255, 170, 101)",
+  );
   await page.getByRole("button", { name: "Сохранить", exact: true }).click();
   await expect(page.locator("#modal")).not.toBeVisible();
   await page.reload();
@@ -368,4 +372,403 @@ test("reference category palette persists and draws solid circular icons", async
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBeTruthy();
+});
+
+test("inline category creation preserves the complete operation draft and supports editing time", async ({
+  page,
+  context,
+}) => {
+  await ready(page);
+  await context.setOffline(true);
+  await page.getByRole("button", { name: "Добавить", exact: true }).click();
+  await page.getByRole("button", { name: "Доход", exact: true }).click();
+  await page.getByLabel("Сумма", { exact: true }).fill("123,45");
+  await page
+    .getByLabel("Дата", { exact: true })
+    .fill(await page.evaluate(async () => (await import("/model.js")).today()));
+  await page.getByLabel("Время", { exact: true }).fill("17:45");
+  await page.getByText("Комментарий и теги", { exact: true }).click();
+  await page.getByLabel("Комментарий", { exact: true }).fill("За проект");
+  await page.getByLabel("Теги", { exact: true }).fill("работа");
+  await page
+    .getByRole("button", { name: "Новая категория", exact: true })
+    .click();
+  await expect(page.locator("[name=kind]")).toHaveValue("income");
+  await expect(page.locator("[name=kind]")).toBeDisabled();
+  await page.getByLabel("Название", { exact: true }).fill("Подработка");
+  await page.getByLabel("Поиск значка", { exact: true }).fill("работа");
+  await page.getByLabel("Поиск значка", { exact: true }).press("Enter");
+  await expect(
+    page.getByRole("heading", { name: "Новая категория", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Работа", exact: true }).click();
+  await page
+    .getByRole("group", { name: "Цвет категории", exact: true })
+    .getByRole("button", { name: "Цвет #435ac2", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Новая операция", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Сумма", { exact: true })).toHaveValue("123,45");
+  await expect(page.getByLabel("Время", { exact: true })).toHaveValue("17:45");
+  await expect(page.getByLabel("Комментарий", { exact: true })).toHaveValue(
+    "За проект",
+  );
+  await expect(
+    page.getByRole("button", { name: "Подработка", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  let local = await state(page);
+  expect(local.state.entries).toHaveLength(1);
+  expect(local.state.entries[0]).toMatchObject({
+    kind: "income",
+    amount: "123.45",
+    time: "17:45",
+    note: "За проект",
+    tags: "работа",
+  });
+  expect(
+    local.state.categories.find((x) => x.name === "Подработка"),
+  ).toMatchObject({ kind: "income", icon: "briefcase", color: "#435ac2" });
+  await page.locator(".entry").first().click();
+  await expect(
+    page.getByRole("heading", { name: "Изменить операцию", exact: true }),
+  ).toBeVisible();
+  await page.getByLabel("Время", { exact: true }).fill("00:00");
+  await page.getByLabel("Сумма", { exact: true }).fill("200");
+  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  local = await state(page);
+  expect(local.state.entries).toHaveLength(1);
+  expect(local.state.entries[0]).toMatchObject({
+    time: "00:00",
+    amount: "200.00",
+  });
+  await expect(page.locator(".entry time")).toHaveText("00:00");
+});
+
+test("canceling a nested category and expanding categories never loses the amount", async ({
+  page,
+}) => {
+  await ready(page);
+  await page.getByRole("button", { name: "Добавить", exact: true }).click();
+  await page.getByLabel("Сумма", { exact: true }).fill("999");
+  await page.getByLabel("Время", { exact: true }).fill("09:15");
+  await page.getByRole("button", { name: /Все категории/ }).click();
+  await page.getByLabel("Поиск категории", { exact: true }).fill("Животина");
+  await page.getByLabel("Поиск категории", { exact: true }).press("Enter");
+  await expect(
+    page.getByRole("heading", { name: "Новая операция", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Животина", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Новая категория", exact: true })
+    .click();
+  await page.getByLabel("Название", { exact: true }).fill("Не сохранять");
+  await page.getByRole("button", { name: "Закрыть", exact: true }).click();
+  await expect(page.getByLabel("Сумма", { exact: true })).toHaveValue("999");
+  await expect(page.getByLabel("Время", { exact: true })).toHaveValue("09:15");
+  await expect(
+    page.getByRole("button", { name: "Животина", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await page
+    .getByRole("button", { name: "Новая категория", exact: true })
+    .click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByLabel("Сумма", { exact: true })).toHaveValue("999");
+  expect((await state(page)).pending).toHaveLength(0);
+  await page
+    .getByRole("button", { name: "Свернуть категории", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Животина", exact: true }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(
+      () =>
+        document.querySelector("dialog").scrollWidth <=
+        document.querySelector("dialog").clientWidth,
+    ),
+  ).toBeTruthy();
+});
+
+async function importWorkbook(page, bytes, name = "sample.xlsx") {
+  const chooser = page.waitForEvent("filechooser");
+  await page
+    .getByRole("button", { name: "Импортировать XLSX", exact: true })
+    .click();
+  await (
+    await chooser
+  ).setFiles({
+    name,
+    mimeType:
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: bytes,
+  });
+}
+
+test("local XLSX import and export need no account and preserve midnight without duplicate imports", async ({
+  page,
+  context,
+}) => {
+  await ready(page);
+  const local = await state(page);
+  const entry = {
+    id: randomUUID(),
+    kind: "expense",
+    amount: "12.34",
+    date: "2026-10-29",
+    time: "00:00",
+    accountId: local.state.accounts[0].id,
+    categoryId: local.state.categories[0].id,
+    note: "Из файла",
+    tags: "",
+    deleted: false,
+    version: 0,
+  };
+  const file = await context.request.post(base + "/api/local-files/export", {
+    data: { ...local.state, entries: [entry] },
+  });
+  expect(file.ok()).toBeTruthy();
+  const bytes = await file.body();
+  let registrations = 0;
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/register")) registrations++;
+  });
+  await page.getByRole("link", { name: "Настройки", exact: true }).click();
+  await importWorkbook(page, bytes);
+  await expect(
+    page.getByRole("heading", { name: "Проверка импорта", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Импортировать", exact: true })
+    .click();
+  await expect(page.locator("dialog")).not.toBeVisible();
+  expect((await state(page)).state.entries[0]).toMatchObject({
+    time: "00:00",
+    amount: "12.34",
+  });
+  expect((await state(page)).settings.connected).toBe(false);
+  await importWorkbook(page, bytes);
+  await expect(page.locator("#toast")).toHaveText("Этот файл уже импортирован");
+  expect((await state(page)).state.entries).toHaveLength(1);
+  const exported = page.waitForResponse((r) =>
+    r.url().endsWith("/api/local-files/export"),
+  );
+  await page
+    .getByRole("button", { name: "Выгрузить XLSX", exact: true })
+    .click();
+  expect((await exported).ok()).toBeTruthy();
+  const doubleFile = await context.request.post(
+    base + "/api/local-files/export",
+    {
+      data: {
+        ...local.state,
+        entries: [entry, { ...entry, id: randomUUID() }],
+      },
+    },
+  );
+  await importWorkbook(page, await doubleFile.body(), "double.xlsx");
+  await expect(
+    page.getByRole("checkbox", { name: /Возможный повтор/ }),
+  ).toHaveCount(1);
+  await page
+    .getByRole("button", { name: "Импортировать", exact: true })
+    .click();
+  await expect(page.locator("dialog")).not.toBeVisible();
+  expect((await state(page)).state.entries).toHaveLength(2);
+  expect(registrations).toBe(0);
+});
+
+test("local XLSX refuses to apply a preview after the book changes", async ({
+  page,
+  context,
+}) => {
+  await ready(page);
+  const local = await state(page);
+  const file = await context.request.post(base + "/api/local-files/export", {
+    data: {
+      ...local.state,
+      entries: [
+        {
+          id: randomUUID(),
+          kind: "expense",
+          amount: "1.00",
+          date: "2026-10-29",
+          accountId: local.state.accounts[0].id,
+          categoryId: local.state.categories[0].id,
+          note: "",
+          tags: "",
+          deleted: false,
+          version: 0,
+        },
+      ],
+    },
+  });
+  await page.getByRole("link", { name: "Настройки", exact: true }).click();
+  await importWorkbook(page, await file.body());
+  await expect(
+    page.getByRole("heading", { name: "Проверка импорта", exact: true }),
+  ).toBeVisible();
+  await page.evaluate(async () => {
+    const db = await import("/db.js");
+    const local = await db.load();
+    await db.save(
+      "account",
+      { ...local.state.accounts[0], opening: "500.00" },
+      local.settings.bookId,
+    );
+  });
+  await page
+    .getByRole("button", { name: "Импортировать", exact: true })
+    .click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Учет изменился после предпросмотра",
+  );
+  expect((await state(page)).state.entries).toHaveLength(0);
+});
+
+test("same-day history follows operation time even after editing an older row", async ({
+  page,
+}) => {
+  await ready(page);
+  await page.evaluate(async () => {
+    const db = await import("/db.js"),
+      model = await import("/model.js"),
+      local = await db.load();
+    const entry = {
+      kind: "expense",
+      amount: "1.00",
+      date: model.today(),
+      accountId: local.state.accounts[0].id,
+      categoryId: local.state.categories[0].id,
+      tags: "",
+      version: 0,
+      deleted: false,
+    };
+    await db.saveMany(
+      [
+        {
+          entity: "entry",
+          data: {
+            ...entry,
+            id: crypto.randomUUID(),
+            time: "08:00",
+            note: "Утро",
+          },
+        },
+        {
+          entity: "entry",
+          data: {
+            ...entry,
+            id: crypto.randomUUID(),
+            time: "19:00",
+            note: "Вечер",
+          },
+        },
+      ],
+      local.settings.bookId,
+    );
+    window.dispatchEvent(new Event("finance-updated"));
+  });
+  await expect(page.locator(".entry")).toHaveCount(2);
+  await expect(page.locator(".entry").first()).toContainText("Вечер");
+  await page.locator(".entry").filter({ hasText: "Утро" }).click();
+  await page.getByLabel("Комментарий", { exact: true }).fill("Утро изменено");
+  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(page.locator(".entry").first()).toContainText("Вечер");
+});
+
+test("prepared transfers show both accounts and editable time before saving", async ({
+  page,
+}) => {
+  await ready(page);
+  await page.evaluate(async () => {
+    const db = await import("/db.js"),
+      model = await import("/model.js"),
+      local = await db.load(),
+      second = {
+        id: crypto.randomUUID(),
+        name: "Второй счет",
+        opening: "0.00",
+        version: 0,
+        deleted: false,
+      };
+    await db.save("account", second, local.settings.bookId);
+    await db.setMeta("ai-results", [
+      {
+        id: crypto.randomUUID(),
+        bookId: local.settings.bookId,
+        saved: false,
+        result: {
+          text: "Перевод",
+          receipt: false,
+          entries: [
+            {
+              id: crypto.randomUUID(),
+              kind: "transfer",
+              amount: "100.00",
+              accountId: local.state.accounts[0].id,
+              toAccountId: second.id,
+              date: model.today(),
+              time: "14:30",
+              note: "Перевод",
+              tags: "",
+              version: 0,
+              deleted: false,
+            },
+          ],
+        },
+      },
+    ]);
+  });
+  await page.goto("/#assistant");
+  await page.reload();
+  await page
+    .getByRole("button", { name: "Проверить и сохранить", exact: true })
+    .click();
+  await expect(page.getByLabel("Откуда", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Куда", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Время", { exact: true })).toHaveValue("14:30");
+  await page.getByLabel("Время", { exact: true }).fill("15:45");
+  await page
+    .getByRole("button", { name: "Сохранить (1)", exact: true })
+    .click();
+  await expect(page.locator("dialog")).not.toBeVisible();
+  expect((await state(page)).state.entries[0]).toMatchObject({
+    kind: "transfer",
+    time: "15:45",
+    amount: "100.00",
+  });
+});
+
+test("a second account can be added from a transfer without losing its draft", async ({
+  page,
+}) => {
+  await ready(page);
+  await page.getByRole("button", { name: "Добавить", exact: true }).click();
+  await page.getByRole("button", { name: "Перевод", exact: true }).click();
+  await page.getByLabel("Сумма", { exact: true }).fill("500");
+  await page.getByLabel("Время", { exact: true }).fill("18:20");
+  await page.getByRole("button", { name: "Новый счет", exact: true }).click();
+  await page.getByLabel("Название", { exact: true }).fill("Копилка");
+  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(page.getByLabel("Сумма", { exact: true })).toHaveValue("500");
+  await expect(page.getByLabel("Время", { exact: true })).toHaveValue("18:20");
+  const accounts = (await state(page)).state.accounts;
+  const from = accounts.find((x) => x.name === "Копилка"),
+    to = accounts.find((x) => x.name === "Основной");
+  await expect(page.getByLabel("Куда", { exact: true })).toHaveValue(from.id);
+  await page.getByLabel("Откуда", { exact: true }).selectOption(from.id);
+  await page.getByLabel("Куда", { exact: true }).selectOption(to.id);
+  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(page.locator("dialog")).not.toBeVisible();
+  const local = await state(page);
+  expect(local.state.entries[0]).toMatchObject({
+    kind: "transfer",
+    time: "18:20",
+    amount: "500.00",
+    accountId: from.id,
+    toAccountId: to.id,
+  });
 });

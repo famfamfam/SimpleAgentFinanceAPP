@@ -651,8 +651,8 @@ h3 {
   border: 0;
 }
 .setting-row .icon-button {
-  width: 36px;
-  height: 36px;
+  width: 44px;
+  height: 44px;
 }
 .badge {
   font-size: 11px;
@@ -911,7 +911,8 @@ summary {
     font-size: 12px;
   }
   .period button {
-    width: 25px;
+    width: 44px;
+    height: 44px;
   }
   .add-button {
     padding: 12px 15px;
@@ -1047,7 +1048,7 @@ input[type="checkbox"] {
 }
 .color-strip {
   display: grid;
-  grid-template-columns: repeat(8, 1fr);
+  grid-template-columns: repeat(6, 1fr);
   gap: 3px;
 }
 .color-choice {
@@ -1120,4 +1121,48 @@ input[type="checkbox"] {
   .icon-picker {
     gap: 10px;
   }
+}
+
+.field-heading {
+  margin-top: 16px;
+}
+.field-heading label {
+  margin: 0;
+}
+.field-heading .text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 44px;
+}
+.category-choice {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+#icon-search {
+  margin-bottom: 14px;
+}
+.icon-picker {
+  margin-bottom: 14px;
+}
+.edit-hint {
+  margin: 6px 0 10px;
+}
+@media (max-width: 700px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+.catalog-name input {
+  min-width: 0;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted);
+  opacity: 1;
 }

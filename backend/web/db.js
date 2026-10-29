@@ -109,6 +109,9 @@ export async function load() {
     request(tx.objectStore("meta").get("settings")),
   ]);
   pending.sort((a, b) => a.order - b.order);
+  return { state: viewState(base, pending), pending, settings: settings.value };
+}
+function viewState(base, pending) {
   const map = new Map(expandBase(base).map((x) => [x.id, x]));
   for (const c of pending)
     map.set(recordId(c.entity, c.data.id), {
@@ -122,12 +125,13 @@ export async function load() {
     });
   const state = { accounts: [], categories: [], entries: [] };
   for (const v of map.values()) state[keyFor(v.entity)].push(v.data);
-  return { state, pending, settings: settings.value };
+  return state;
 }
+
 export async function save(entity, data, expectedBook) {
   return saveMany([{ entity, data }], expectedBook);
 }
-export async function saveMany(items, expectedBook) {
+export async function saveMany(items, expectedBook, imported) {
   return transaction(["meta", "base", "outbox"], async (tx) => {
     const settings = await request(tx.objectStore("meta").get("settings"));
     if (expectedBook && settings.value.bookId !== expectedBook)
@@ -137,6 +141,22 @@ export async function saveMany(items, expectedBook) {
     const outbox = tx.objectStore("outbox"),
       all = await request(outbox.getAll()),
       snapshot = await request(tx.objectStore("base").get("snapshot"));
+    if (imported) {
+      const previous = await request(
+        tx
+          .objectStore("meta")
+          .get(`local-import:${expectedBook}:${imported.hash}`),
+      );
+      if (previous) return { alreadyApplied: true, imported: 0 };
+      all.sort((a, b) => a.order - b.order);
+      if (
+        JSON.stringify(viewState(snapshot ? [snapshot] : [], all)) !==
+        imported.expectedState
+      )
+        throw Error(
+          "Учет изменился после предпросмотра. Откройте файл заново.",
+        );
+    }
     let order = Math.max(Date.now(), ...all.map((x) => x.order + 1));
     for (const { entity, data } of items) {
       if (!keyFor(entity) || typeof data?.id !== "string")
@@ -182,6 +202,13 @@ export async function saveMany(items, expectedBook) {
         };
       outbox.put(command);
       all.push(command);
+    }
+    if (imported) {
+      tx.objectStore("meta").put({
+        id: `local-import:${expectedBook}:${imported.hash}`,
+        value: { at: new Date().toISOString(), entries: imported.count },
+      });
+      return { imported: imported.count };
     }
   });
 }

@@ -7,6 +7,7 @@ import {
   summarize,
   validateEntry,
   escapeHTML,
+  entrySignature,
 } from "../backend/web/model.js";
 test("money stays exact in minor units", () => {
   assert.equal(cents("0,29"), 29);
@@ -61,5 +62,31 @@ test("user-controlled text is escaped for HTML", () => {
   assert.equal(
     escapeHTML('<img onerror="x">'),
     "&lt;img onerror=&quot;x&quot;&gt;",
+  );
+});
+
+test("time is optional, strict and part of duplicate identity", () => {
+  const state = initialState();
+  const entry = {
+    id: "sample",
+    kind: "expense",
+    amount: "1.00",
+    accountId: state.accounts[0].id,
+    categoryId: state.categories[0].id,
+    date: "2026-10-29",
+    note: "",
+    tags: "",
+  };
+  for (const time of [undefined, "", "00:00", "09:05", "23:59"])
+    assert.doesNotThrow(() => validateEntry({ ...entry, time }, state));
+  for (const time of ["24:00", "12:60", "7:30", "09:05:00"])
+    assert.throws(() => validateEntry({ ...entry, time }, state));
+  assert.notEqual(
+    entrySignature({ ...entry, time: "10:00" }),
+    entrySignature({ ...entry, time: "10:01" }),
+  );
+  assert.equal(
+    entrySignature(entry),
+    entrySignature({ ...entry, time: "", toAccountId: "" }),
   );
 });

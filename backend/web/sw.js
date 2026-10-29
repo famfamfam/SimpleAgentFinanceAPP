@@ -1,4 +1,4 @@
-const VERSION = "finance-v0.1.0-20261029.2";
+const VERSION = "finance-v0.1.0-20261029.6";
 const ASSETS = [
   "/",
   "/index.html",
