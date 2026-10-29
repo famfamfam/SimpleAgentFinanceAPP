@@ -327,3 +327,45 @@ test("registration waits for recovery key acknowledgement and the key restores t
     await context.close();
   }
 });
+
+test("reference category palette persists and draws solid circular icons", async ({
+  page,
+}) => {
+  await ready(page);
+  await page.getByRole("link", { name: "Настройки", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Добавить категорию", exact: true })
+    .click();
+  await page.getByLabel("Название", { exact: true }).fill("Для кота");
+  await page.getByRole("button", { name: "Животные", exact: true }).click();
+  await page.getByText("Больше цветов", { exact: true }).click();
+  await page
+    .getByRole("group", { name: "Палитра цветов", exact: true })
+    .getByRole("button", { name: "Цвет #ffaa65", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(page.locator("#modal")).not.toBeVisible();
+  await page.reload();
+  await page.waitForFunction(() => window.__financeReady);
+  const row = page.locator(".setting-row").filter({ hasText: "Для кота" });
+  const category = (await state(page)).state.categories.find(
+    (x) => x.name === "Для кота",
+  );
+  expect(category.icon).toBe("paw");
+  expect(category.color).toBe("#ffaa65");
+  await expect(row.locator(".category-icon")).toHaveCSS(
+    "background-color",
+    "rgb(255, 170, 101)",
+  );
+  await expect(row.locator(".category-icon")).toHaveCSS("border-radius", "50%");
+  await page.getByRole("link", { name: "Обзор", exact: true }).click();
+  await add(page, "Диаграмма");
+  await expect(
+    page.getByRole("img", { name: /Расходы по категориям:/ }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBeTruthy();
+});

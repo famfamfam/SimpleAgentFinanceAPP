@@ -111,12 +111,12 @@ func moneyString(n int64) string {
 func validName(s string) bool { return strings.TrimSpace(s) != "" && len([]rune(s)) <= 80 }
 func initialState() State {
 	s := State{Accounts: []Account{{ID: "00000000-0000-4000-8000-000000000001", Name: "Основной", Opening: "0.00", Version: 1}}, Categories: []Category{}, Entries: []Entry{}}
-	names := []string{"Продукты", "Кафе", "Транспорт", "Дом", "Здоровье", "Покупки", "Досуг", "Другое", "Зарплата", "Другие доходы"}
-	icons := []string{"basket", "cup", "bus", "home", "heart", "bag", "sun", "dots", "wallet", "plus"}
-	colors := []string{"#5b8b67", "#bd875b", "#5986a0", "#8a7aac", "#b96a74", "#c49b45", "#64968d", "#8b8d91", "#5b8b67", "#5986a0"}
+	names := []string{"Продукты", "Кафе", "Транспорт", "Дом", "Здоровье", "Покупки", "Досуг", "Другое", "Зарплата", "Другие доходы", "Образование", "ЖКХ", "Жилье", "Маркетплейсы", "Одежда", "Животина"}
+	icons := []string{"basket", "cup", "bus", "home", "heart", "bag", "wallet", "dots", "wallet", "plus", "book", "tent", "tag", "parcel", "shirt", "paw"}
+	colors := []string{"#7dad43", "#b08bc0", "#6598c5", "#ff8b36", "#ff3e36", "#ffbd1c", "#58b8a2", "#8e9782", "#7dad43", "#58b8a2", "#6598c5", "#7dad43", "#ff4550", "#ffbd1c", "#ffbd1c", "#ffbd1c"}
 	for i, n := range names {
 		kind := "expense"
-		if i >= 8 {
+		if i == 8 || i == 9 {
 			kind = "income"
 		}
 		s.Categories = append(s.Categories, Category{ID: fmt.Sprintf("00000000-0000-4000-8000-%012d", i+2), Name: n, Kind: kind, Color: colors[i], Icon: icons[i], Version: 1})

@@ -34,6 +34,25 @@ let current,
   readyMs = 0,
   swRegistration;
 const paths = {
+  book: "M12 5C8 2 4 3 2 4v15c4-2 7-1 10 1 3-2 6-3 10-1V4c-4-2-7-1-10 1Zm0 0v15M5 8l4 1M15 9l4-1M5 12l4 1M15 13l4-1",
+  tent: "m3 21 9-18 9 18H3Zm5 0 4-9 4 9M9 3l3 6 3-6",
+  tag: "M3 3h9l10 10-9 9L3 12V3Zm5 4h.01",
+  parcel: "m3 7 9-5 9 5v11l-9 5-9-5V7Zm0 0 9 5 9-5M12 12v11M7 5l9 5v4",
+  shirt: "m8 3-6 4 3 5 3-2v11h8V10l3 2 3-5-6-4a4 4 0 0 1-8 0Z",
+  paw: "M8 12c2-4 6-4 8 0l3 4c3 5-3 7-7 4-4 3-10 1-7-4l3-4ZM6 4a2 3 0 1 0 0 6 2 3 0 0 0 0-6Zm6-3a2 3 0 1 0 0 6 2 3 0 0 0 0-6Zm6 3a2 3 0 1 0 0 6 2 3 0 0 0 0-6Z",
+  receipt:
+    "m5 2 2 1 2-1 3 1 3-1 2 1 2-1v20l-3-2-4 2-4-2-3 2V2ZM8 7h8M8 11h8M8 15h5",
+  plane: "m2 11 8-2 6-7 3 1-3 6 6 3-1 2-7-1-4 8-2-1 1-8-5 2-2-3Z",
+  devices: "M3 3h18v12H3V3Zm5 12v5m-3 1h10M15 10h7v12h-7V10Z",
+  pot: "M4 8h16v12H4V8Zm-2 4h2m16 0h2M3 5h18M8 5a4 4 0 0 1 8 0",
+  brush: "m14 2 8 8-7 7-8-8 7-7ZM7 9 4 12l3 3-5 5 2 2 5-5 3 3 3-3",
+  washer:
+    "M3 2h18v20H3V2Zm0 5h18M7 4h.01M11 4h.01M12 10a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9Z",
+  gamepad:
+    "M7 6h10c4 0 6 13 3 14-2 1-4-3-5-3H9c-1 0-3 4-5 3C1 19 3 6 7 6Zm1 3v6m-3-3h6m6-2h.01m2 3h.01M12 6V2h5",
+  car: "m5 4-3 8v7h20v-7l-3-8H5ZM2 12h20M5 19v3m14-3v3M6 15h.01M18 15h.01",
+  medical: "M3 7h18v15H3V7Zm5 0V3h8v4M10 10h4v3h3v4h-3v3h-4v-3H7v-4h3v-3Z",
+  shoe: "m3 4 6 2 3 6 9 4v5H2V10l1-6Zm9 8-3 2m7 0-2 2M2 18h19",
   plus: "M12 5v14M5 12h14",
   overview: "M4 13h6v7H4zM14 4h6v16h-6zM4 4h6v5H4z",
   list: "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01",
@@ -77,8 +96,8 @@ function paintColors() {
   document.querySelectorAll("[data-color]").forEach((node) => {
     const color = node.dataset.color;
     if (/^#[0-9a-f]{6}$/i.test(color)) {
-      node.style.color = color;
-      node.style.backgroundColor = color + "18";
+      node.style.color = "#fff8e7";
+      node.style.backgroundColor = color;
     }
   });
 }
@@ -163,6 +182,19 @@ function entryHTML(e) {
   const cat = categoryInfo(e.categoryId);
   return `<button class="entry" data-action="edit-entry" data-id="${e.id}">${coloredIcon(cat, e.kind === "transfer" ? "transfer" : undefined)}<span class="grow"><span class="entry-name">${esc(e.kind === "transfer" ? accountName(e.accountId) + " → " + accountName(e.toAccountId) : cat?.name || "Без категории")}</span><span class="entry-sub">${esc(e.note || accountName(e.accountId))}${e.author && e.author !== "local" ? " · " + esc(current.settings.members?.find((m) => m.id === e.author)?.nickname || "Участник") : ""}</span></span><span><span class="entry-sum ${e.kind}">${e.kind === "income" ? "+" : e.kind === "expense" ? "−" : ""}${rub(cents(e.amount))}</span>${e._pending ? `<span class="pending">${e._issue ? "Требует внимания" : "Ожидает отправки"}</span>` : ""}</span></button>`;
 }
+function expenseChart(groups, total) {
+  let offset = 0;
+  const arcs = groups
+    .map(([id, sum]) => {
+      const share = (sum / total) * 100;
+      const color = categoryInfo(id)?.color || colors[0];
+      const arc = `<circle cx="60" cy="60" r="48" pathLength="100" stroke="${/^#[0-9a-f]{6}$/i.test(color) ? color : colors[0]}" stroke-dasharray="${Math.max(0, share - Math.min(0.8, share / 8))} 100" stroke-dashoffset="${-offset}"/>`;
+      offset += share;
+      return arc;
+    })
+    .join("");
+  return `<div class="expense-chart" role="img" aria-label="Расходы по категориям: ${esc(rub(total))}"><svg viewBox="0 0 120 120" aria-hidden="true">${arcs}</svg><div class="chart-total"><span class="small">Расходы</span><strong>${rub(total)}</strong></div></div>`;
+}
 function overview() {
   const entries = selectedEntries(),
     totals = summarize(current.state, entries),
@@ -173,7 +205,8 @@ function overview() {
   const groups = Object.entries(totals.categories).sort((a, b) => b[1] - a[1]);
   return `<div class="heading"><div><p class="eyebrow">ДЕНЬГИ ПОД РУКОЙ</p><h1>Ваши финансы</h1></div>${btn("new-entry", icon("plus") + "Добавить", "add-button")}</div><div class="hero"><p class="eyebrow">${account ? esc(accountName(account)) : "Общий остаток"}</p><p class="balance">${rub(balance)}</p><div class="hero-bottom"><div><p class="hero-label">Доходы за месяц</p><p class="hero-value"><span class="amount-icon">↙</span>${rub(totals.income)}</p></div><div><p class="hero-label">Расходы за месяц</p><p class="hero-value"><span class="amount-icon">↗</span>${rub(totals.expense)}</p></div></div></div>${accountPills()}<div class="heading spaced"><h2>Этот месяц</h2>${period()}</div><div class="layout"><section class="panel"><div class="panel-head"><h3>Расходы по категориям</h3><span class="small">${rub(totals.expense)}</span></div>${
     groups.length
-      ? groups
+      ? expenseChart(groups, totals.expense) +
+        groups
           .map(([id, sum]) => {
             const c = categoryInfo(id);
             return `<button class="category-row" data-action="category-filter" data-id="${esc(id)}">${coloredIcon(c)}<span class="grow"><span class="category-label">${esc(c?.name || "Категория")}</span><span class="bar"><i data-width="${totals.expense ? (sum / totals.expense) * 100 : 0}"></i></span></span><span class="cat-sum">${rub(sum)}<span class="cat-share">${Math.round((sum / totals.expense) * 100)}%</span></span></button>`;
@@ -406,7 +439,21 @@ function entryForm(entry) {
               draft.toAccountId,
             )}</select>`
           : `<label>Категория</label><input type="hidden" name="categoryId" value="${esc(draft.categoryId || "")}"><div class="categories-grid">${cats.map((c) => btn("choose-category", `${coloredIcon(c)}${esc(c.name)}`, `category-choice ${draft.categoryId === c.id ? "selected" : ""}`, `data-id="${c.id}"`)).join("")}</div>`
-      }<details ${draft.note || draft.tags ? "open" : ""}><summary>Комментарий и теги</summary><label for="entry-note">Комментарий</label><textarea id="entry-note" name="note" maxlength="4096">${esc(draft.note)}</textarea><label for="entry-tags">Теги</label><input id="entry-tags" name="tags" value="${esc(draft.tags)}" maxlength="512"></details><p class="form-error" role="alert"></p><div class="form-actions">${existing ? btn("delete-entry", icon("trash"), "danger", `data-id="${draft.id}" aria-label="Удалить операцию"`) : ""}<button class="primary" type="submit">Сохранить</button></div></form>`,
+      }<div class="quick-dates">${[0, 1, 2]
+        .map((days) => {
+          const date = new Date();
+          date.setDate(date.getDate() - days);
+          const value = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+          return btn(
+            "quick-date",
+            ["Сегодня", "Вчера", "Позавчера"][days],
+            `pill ${draft.date === value ? "active" : ""}`,
+            `data-date="${value}"`,
+          );
+        })
+        .join(
+          "",
+        )}</div><details ${draft.note || draft.tags ? "open" : ""}><summary>Комментарий и теги</summary><label for="entry-note">Комментарий</label><textarea id="entry-note" name="note" maxlength="4096">${esc(draft.note)}</textarea><label for="entry-tags">Теги</label><input id="entry-tags" name="tags" value="${esc(draft.tags)}" maxlength="512"></details><p class="form-error" role="alert"></p><div class="form-actions">${existing ? btn("delete-entry", icon("trash"), "danger", `data-id="${draft.id}" aria-label="Удалить операцию"`) : ""}<button class="primary" type="submit">Сохранить</button></div></form>`,
       async (data) => {
         const item = {
           ...draft,
@@ -440,6 +487,14 @@ function entryForm(entry) {
         draw();
       }),
     );
+    dialog.querySelectorAll('[data-action="quick-date"]').forEach((button) => {
+      button.addEventListener("click", () => {
+        dialog.querySelector("[name=date]").value = button.dataset.date;
+        dialog
+          .querySelectorAll(".quick-dates button")
+          .forEach((el) => el.classList.toggle("active", el === button));
+      });
+    });
     dialog
       .querySelectorAll('[data-action="choose-category"]')
       .forEach((button) =>
@@ -455,6 +510,97 @@ function entryForm(entry) {
   if (!existing)
     setTimeout(() => dialog.querySelector("[name=amount]")?.focus(), 50);
 }
+const iconNames = {
+  basket: "Продукты",
+  cup: "Кафе",
+  bus: "Транспорт",
+  home: "Дом",
+  heart: "Здоровье",
+  bag: "Покупки",
+  wallet: "Кошелек",
+  dots: "Другое",
+  plus: "Плюс",
+  book: "Образование",
+  tent: "Отдых",
+  tag: "Жилье",
+  parcel: "Посылка",
+  shirt: "Одежда",
+  paw: "Животные",
+  receipt: "Чек",
+  plane: "Самолет",
+  devices: "Техника",
+  pot: "Кухня",
+  brush: "Ремонт",
+  washer: "Бытовая техника",
+  gamepad: "Игры",
+  car: "Машина",
+  medical: "Аптечка",
+  shoe: "Обувь",
+};
+const palette = [
+  "#9915ad",
+  "#af18bc",
+  "#c525d3",
+  "#d348e2",
+  "#df75e6",
+  "#e9a1eb",
+  "#a31a72",
+  "#b33783",
+  "#bf5292",
+  "#cd75a7",
+  "#d99abc",
+  "#e4b5cd",
+  "#ec358f",
+  "#ec479c",
+  "#ed5aab",
+  "#ee70b8",
+  "#ef8ac8",
+  "#f2a3d7",
+  "#c10b55",
+  "#d50c69",
+  "#ec0c85",
+  "#f42b9e",
+  "#f965b2",
+  "#faa1ce",
+  "#eb463e",
+  "#ee5c56",
+  "#ef736d",
+  "#f28e87",
+  "#f6aba4",
+  "#fac6bc",
+  "#ff8b36",
+  "#ff9a48",
+  "#ffaa65",
+  "#ffba83",
+  "#ffcca0",
+  "#ffddbd",
+  "#a97e00",
+  "#c99700",
+  "#e9b000",
+  "#ffbd1c",
+  "#ffce59",
+  "#ffdf95",
+  "#41742e",
+  "#5e9237",
+  "#7dad43",
+  "#97c263",
+  "#b4d48d",
+  "#d0e4b5",
+  "#257c69",
+  "#379780",
+  "#58b8a2",
+  "#7acbb8",
+  "#a2dccd",
+  "#c6e9e0",
+  "#376394",
+  "#4b7fb0",
+  "#6598c5",
+  "#87b3d6",
+  "#accbe3",
+  "#cddfec",
+];
+const colorChoice = (value, selected) =>
+  `<button type="button" class="color-choice" data-swatch="${value}" aria-label="Цвет ${value}" aria-pressed="${value === selected}"></button>`;
 function catalogForm(entity, id) {
   const bookId = current.settings.bookId;
   const isAccount = entity === "account";
@@ -477,7 +623,7 @@ function catalogForm(entity, id) {
       : isAccount
         ? "Новый счет"
         : "Новая категория",
-    `<form><label for="catalog-name">Название</label><input id="catalog-name" name="name" value="${esc(item.name)}" maxlength="80" required>${isAccount ? `<label>Начальный остаток</label><input name="opening" inputmode="decimal" value="${esc(item.opening)}" required>` : `<label>Тип</label><select name="kind" ${existing ? "disabled" : ""}><option value="expense" ${item.kind === "expense" ? "selected" : ""}>Расходы</option><option value="income" ${item.kind === "income" ? "selected" : ""}>Доходы</option></select><div class="form-grid"><div><label>Цвет</label><input name="color" type="color" value="${esc(item.color)}"></div><div><label>Иконка</label><select name="icon">${icons.map((x, i) => `<option value="${x}" ${x === item.icon ? "selected" : ""}>${["Продукты", "Кафе", "Транспорт", "Дом", "Здоровье", "Покупки", "Досуг", "Другое", "Кошелек", "Плюс"][i]}</option>`).join("")}</select></div></div>`}<p class="form-error" role="alert"></p><div class="form-actions">${existing ? btn("archive-catalog", "В архив", "danger", `data-id="${item.id}" data-entity="${entity}"`) : ""}<button class="primary" type="submit">Сохранить</button></div></form>`,
+    `<form><label for="catalog-name">Название</label><input id="catalog-name" name="name" value="${esc(item.name)}" maxlength="80" required>${isAccount ? `<label>Начальный остаток</label><input name="opening" inputmode="decimal" value="${esc(item.opening)}" required>` : `<label>Тип</label><select name="kind" ${existing ? "disabled" : ""}><option value="expense" ${item.kind === "expense" ? "selected" : ""}>Расходы</option><option value="income" ${item.kind === "income" ? "selected" : ""}>Доходы</option></select><input type="hidden" name="color" value="${esc(item.color)}"><input type="hidden" name="icon" value="${esc(item.icon)}"><label>Иконка</label><div class="icon-picker" role="group" aria-label="Иконка категории">${[...new Set(icons)].map((x) => `<button type="button" class="icon-choice" data-icon="${x}" aria-label="${iconNames[x]}" aria-pressed="${x === item.icon}">${icon(x)}</button>`).join("")}</div><label>Цвет</label><div class="color-strip" role="group" aria-label="Цвет категории">${["#e5a0e8", "#514535", "#ff4550", "#ff3e36", "#ec6db7", "#ffbd1c", "#7dad43", "#58b8a2"].map((x) => colorChoice(x, item.color)).join("")}</div><details class="color-details"><summary>Больше цветов</summary><div class="color-palette" role="group" aria-label="Палитра цветов">${palette.map((x) => colorChoice(x, item.color)).join("")}</div><label>Свой цвет<input type="color" id="custom-color" value="${esc(item.color)}"></label></details>`}<p class="form-error" role="alert"></p><div class="form-actions">${existing ? btn("archive-catalog", "В архив", "danger", `data-id="${item.id}" data-entity="${entity}"`) : ""}<button class="primary" type="submit">Сохранить</button></div></form>`,
     async (data) => {
       const next = { ...item, name: data.get("name").trim() };
       if (!next.name) throw Error("Укажите название");
@@ -503,6 +649,35 @@ function catalogForm(entity, id) {
       backgroundSync();
     },
   );
+  if (!isAccount) {
+    dialog.querySelectorAll("[data-icon]").forEach((button) =>
+      button.addEventListener("click", () => {
+        dialog.querySelector("[name=icon]").value = button.dataset.icon;
+        dialog
+          .querySelectorAll("[data-icon]")
+          .forEach((el) =>
+            el.setAttribute("aria-pressed", String(el === button)),
+          );
+      }),
+    );
+    const chooseColor = (value) => {
+      dialog.querySelector("[name=color]").value = value;
+      dialog
+        .querySelectorAll("[data-swatch]")
+        .forEach((el) =>
+          el.setAttribute("aria-pressed", String(el.dataset.swatch === value)),
+        );
+    };
+    dialog.querySelectorAll("[data-swatch]").forEach((button) => {
+      button.style.backgroundColor = button.dataset.swatch;
+      button.addEventListener("click", () =>
+        chooseColor(button.dataset.swatch),
+      );
+    });
+    dialog
+      .querySelector("#custom-color")
+      .addEventListener("input", (event) => chooseColor(event.target.value));
+  }
 }
 function promptForm(title, fields, submit) {
   modal(

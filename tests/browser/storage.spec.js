@@ -120,3 +120,55 @@ test("editing while a command is in flight preserves both immutable payload and 
     differentID: true,
   });
 });
+
+test("offline account archive follows entries using its pending creation", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.waitForFunction(() => window.__financeReady);
+  const result = await page.evaluate(async () => {
+    const db = await import("/db.js");
+    const local = await db.load(),
+      book = local.settings.bookId;
+    const account = {
+      id: crypto.randomUUID(),
+      name: "Наличные",
+      opening: "0.00",
+      version: 0,
+      deleted: false,
+    };
+    await db.save("account", account, book);
+    await db.save(
+      "entry",
+      {
+        id: crypto.randomUUID(),
+        accountId: account.id,
+        categoryId: local.state.categories[0].id,
+        kind: "expense",
+        amount: "1.00",
+        date: "2026-10-29",
+        time: "",
+        note: "Before archive",
+        tags: "",
+        version: 0,
+        deleted: false,
+      },
+      book,
+    );
+    await db.save("account", { ...account, deleted: true }, book);
+    const pending = (await db.load()).pending;
+    const batch = await db.prepareBatch(book);
+    return {
+      entities: pending.map((x) => x.entity),
+      firstDeleted: batch[0].data.deleted,
+      second: batch[1].entity,
+      archiveDepends: pending[2].depends === pending[0].id,
+    };
+  });
+  expect(result).toEqual({
+    entities: ["account", "entry", "account"],
+    firstDeleted: false,
+    second: "entry",
+    archiveDepends: true,
+  });
+});
