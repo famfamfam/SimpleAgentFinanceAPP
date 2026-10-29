@@ -1558,12 +1558,20 @@ async function recordAudio() {
     }
   };
   recorder.onerror = () => {
+    clearTimeout(timeout);
     stream.getTracks().forEach(track => track.stop());
     recording = null;
     attachmentBusy = false;
     fail(Error("Запись прервалась. Попробуйте ещё раз"));
   };
-  recorder.start();
+  try {
+    recorder.start();
+  } catch {
+    clearTimeout(timeout);
+    stream.getTracks().forEach(track => track.stop());
+    recording = null;
+    throw Error("Не удалось начать запись. Используйте диктовку клавиатуры или текст");
+  }
 }
 
 document.addEventListener("click", (event) => {

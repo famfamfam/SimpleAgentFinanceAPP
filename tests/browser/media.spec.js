@@ -47,3 +47,19 @@ test("leaving the assistant stops recording and releases microphone tracks", asy
   await expect.poll(() => page.evaluate(() => window.trackReleased)).toBe(true);
   expect(await page.evaluate(() => window.testRecorder.state)).toBe("inactive");
 });
+
+test("a recorder start failure releases the microphone", async ({ page }) => {
+  await page.goto("/#assistant");
+  await page.waitForFunction(() => window.__financeReady);
+  await page.evaluate(() => {
+    if (!navigator.mediaDevices) Object.defineProperty(navigator, "mediaDevices", { value: {}, configurable: true });
+    navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [{ stop: () => window.trackReleased = true }] });
+    window.MediaRecorder = class { start() { throw new DOMException("Codec unavailable", "NotSupportedError"); } };
+  });
+  await page.getByRole("button", { name: "Записать голос", exact: true }).click();
+  await expect(page.locator("#toast")).toContainText("Не удалось начать запись");
+  expect(await page.evaluate(() => window.trackReleased)).toBe(true);
+  await page.locator("#ai-text").fill("Кофе 250");
+  await page.getByRole("button", { name: /Отправить/ }).click();
+  await expect.poll(() => page.evaluate(async () => ((await (await import("/db.js")).meta("ai-queue")) || []).length)).toBe(1);
+});
