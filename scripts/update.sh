@@ -14,7 +14,13 @@ if test -n "$(git status --porcelain)"; then revision="${revision}-dirty"; fi
 stamp=$(date -u +%Y%m%d-%H%M%S)
 export APP_VERSION="$revision"
 export APP_IMAGE="financeapp:${revision}-${stamp}"
-docker compose build api
+if test -n "${PREBUILT_IMAGE:-}"; then
+    export APP_IMAGE="$PREBUILT_IMAGE"
+    built_revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$APP_IMAGE")
+    test "$built_revision" = "$revision" || { echo 'Prebuilt image does not match this Git checkout' >&2; exit 1; }
+else
+    docker compose build api
+fi
 backup="backups/finance-${stamp}.dump"
 docker compose exec -T db pg_dump -U finance -d finance -Fc -f "/tmp/finance-${stamp}.dump"
 docker compose exec -T db pg_restore --list "/tmp/finance-${stamp}.dump" > /dev/null
