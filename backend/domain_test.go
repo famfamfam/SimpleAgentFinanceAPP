@@ -88,6 +88,7 @@ func TestXLSXRoundTrip(t *testing.T) {
 	s := initialState()
 	expense := sampleEntry(s)
 	expense.Amount = "0.29"
+	expense.Time = "00:00"
 	expense.Note = "=HYPERLINK(\"bad\")"
 	income := sampleEntry(s)
 	income.Kind = "income"
@@ -169,5 +170,29 @@ func TestOfflineCreateDeletedBeforeFirstUpload(t *testing.T) {
 	result, err = s.apply(Command{ID: newID(), Entity: "entry", Data: jsonBytes(e)}, "user", 3)
 	if err != nil || result.Status != "conflict" {
 		t.Fatal("deleted entry resurrected", result, err)
+	}
+}
+
+func TestLocalExportValidatesHistoryAndRejectsInvalidMoney(t *testing.T) {
+	state := initialState()
+	entry := sampleEntry(state)
+	entry.Time = "00:00"
+	state.Entries = []Entry{entry}
+	state.Categories[0].Deleted = true
+	replacement := state.Categories[0]
+	replacement.ID = newID()
+	replacement.Deleted = false
+	state.Categories = append(state.Categories, replacement)
+	if err := validateLocalState(state); err != nil {
+		t.Fatal("valid archived history", err)
+	}
+	state.Entries[0].Amount = "NaN"
+	if validateLocalState(state) == nil {
+		t.Fatal("invalid money accepted")
+	}
+	state.Entries[0].Amount = "1.00"
+	state.Entries[0].Time = "7:30"
+	if validateLocalState(state) == nil {
+		t.Fatal("noncanonical time accepted")
 	}
 }

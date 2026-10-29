@@ -96,6 +96,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/books/{book}/import", endpoint(a.importPreview))
 	mux.HandleFunc("POST /api/books/{book}/import/{id}", endpoint(a.importApply))
 	mux.HandleFunc("GET /api/books/{book}/export", endpoint(a.exportXLSX))
+	mux.HandleFunc("POST /api/local-files/{action}", endpoint(a.localXLSX))
 	mux.HandleFunc("POST /api/qr", endpoint(a.qr))
 	mux.Handle("/mcp", a.mcpHandler())
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { http.Error(w, "Not found", 404) })

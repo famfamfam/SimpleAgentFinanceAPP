@@ -19,6 +19,7 @@ var expenseHeaders = []string{"Дата и время", "Категория", "�
 var transferHeaders = []string{"Дата и время", "Исходящий счет", "Входящий счет", "Сумма в исходящей валюте счета", "Валюта исходящего счета", "Сумма во входящей валюте счета", "Валюта входящего счета", "Комментарий"}
 
 type ImportProposal struct {
+	FileHash      string    `json:"fileHash,omitempty"`
 	ID            string    `json:"id"`
 	Commands      []Command `json:"commands"`
 	Entries       []Entry   `json:"entries"`
@@ -180,6 +181,13 @@ func parseXLSX(data []byte, state State) (ImportProposal, error) {
 			if err != nil {
 				rowError(err)
 				continue
+			}
+			if _, numeric := strconv.ParseFloat(values[0], 64); numeric == nil && e.Time == "" {
+				styleID, _ := f.GetCellStyle(sheet, "A"+strconv.Itoa(rowNumber))
+				style, _ := f.GetStyle(styleID)
+				if style != nil && (style.NumFmt == 22 || (style.CustomNumFmt != nil && strings.Contains(strings.ToLower(*style.CustomNumFmt), "h"))) {
+					e.Time = "00:00"
+				}
 			}
 			e.Amount, err = decimalCell(values[3])
 			if err != nil {
@@ -450,4 +458,122 @@ func (a *App) exportXLSX(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("Content-Disposition", `attachment; filename="finance.xlsx"`)
 	_, err = w.Write(data)
 	return err
+}
+
+var localXLSXSlot = make(chan struct{}, 1)
+
+// These conversions only use the supplied data and never read or change a server book.
+func (a *App) localXLSX(w http.ResponseWriter, r *http.Request) error {
+	action := r.PathValue("action")
+	if action != "preview" && action != "export" {
+		return apiError{404, "Функция не найдена"}
+	}
+	if err := a.limit(r, "local-xlsx:"+clientIP(r), 30, time.Minute); err != nil {
+		return err
+	}
+	select {
+	case localXLSXSlot <- struct{}{}:
+		defer func() { <-localXLSXSlot }()
+	default:
+		return apiError{429, "Сейчас обрабатывается другой файл. Попробуйте чуть позже"}
+	}
+	var state State
+	if action == "preview" {
+		if err := r.ParseMultipartForm(12 << 20); err != nil {
+			return bad("Не удалось прочитать файл. Максимальный размер — 10 MiB")
+		}
+		defer r.MultipartForm.RemoveAll()
+		catalogs := r.FormValue("state")
+		if len(catalogs) > 512<<10 {
+			return bad("Слишком большой список счетов и категорий")
+		}
+		decoder := json.NewDecoder(strings.NewReader(catalogs))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&state); err != nil {
+			return bad("Неверный список счетов и категорий")
+		}
+		var extra any
+		if decoder.Decode(&extra) != io.EOF {
+			return bad("Ожидался один список счетов и категорий")
+		}
+		if len(state.Entries) > 0 {
+			return bad("Для предпросмотра нужны только счета и категории")
+		}
+		if err := validateLocalState(state); err != nil {
+			return err
+		}
+		file, _, err := r.FormFile("file")
+		if err != nil {
+			return bad("Выберите XLSX-файл")
+		}
+		defer file.Close()
+		data, err := io.ReadAll(io.LimitReader(file, (10<<20)+1))
+		if err != nil || len(data) > 10<<20 {
+			return bad("Файл должен быть не больше 10 MiB")
+		}
+		proposal, err := parseXLSX(data, state)
+		if err != nil {
+			return err
+		}
+		proposal.FileHash = hash(string(data))
+		respond(w, proposal)
+		return nil
+	}
+	if err := body(r, &state); err != nil {
+		return err
+	}
+	if err := validateLocalState(state); err != nil {
+		return err
+	}
+	data, err := writeXLSX(state)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	w.Header().Set("Content-Disposition", `attachment; filename="finance.xlsx"`)
+	_, err = w.Write(data)
+	return err
+}
+
+func validateLocalState(state State) error {
+	if len(state.Accounts) > 100 || len(state.Categories) > 500 || len(state.Entries) > 50000 {
+		return bad("Лимит книги: 100 счетов, 500 категорий, 50 000 операций")
+	}
+	checked := State{Accounts: []Account{}, Categories: []Category{}, Entries: []Entry{}}
+	for _, account := range state.Accounts {
+		result, err := checked.apply(Command{ID: newID(), Entity: "account", Data: jsonBytes(account)}, "local", 1)
+		if err != nil {
+			return bad(err.Error())
+		}
+		if result.Status != "ok" {
+			return bad("Счета с одинаковыми идентификаторами")
+		}
+	}
+	for _, category := range state.Categories {
+		result, err := checked.apply(Command{ID: newID(), Entity: "category", Data: jsonBytes(category)}, "local", 1)
+		if err != nil {
+			return bad(err.Error())
+		}
+		if result.Status != "ok" {
+			return bad("Категории с одинаковыми идентификаторами")
+		}
+	}
+	// Historical operations may reference archived catalogs.
+	for i := range checked.Accounts {
+		checked.Accounts[i].Deleted = false
+	}
+	for i := range checked.Categories {
+		checked.Categories[i].Deleted = false
+	}
+	seen := map[string]bool{}
+	for _, entry := range state.Entries {
+		if !uuidPattern.MatchString(entry.ID) || seen[entry.ID] {
+			return bad("Неверный или повторяющийся идентификатор операции")
+		}
+		seen[entry.ID] = true
+		if err := checked.validateEntry(entry); err != nil {
+			return bad(err.Error())
+		}
+	}
+	return nil
 }

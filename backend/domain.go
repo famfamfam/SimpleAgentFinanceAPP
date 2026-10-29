@@ -256,7 +256,7 @@ func (s State) validateEntry(x Entry) error {
 		return errors.New("Укажите действительную дату")
 	}
 	if x.Time != "" {
-		if _, err := time.Parse("15:04", x.Time); err != nil {
+		if parsed, err := time.Parse("15:04", x.Time); err != nil || parsed.Format("15:04") != x.Time {
 			return errors.New("Неверное время")
 		}
 	}

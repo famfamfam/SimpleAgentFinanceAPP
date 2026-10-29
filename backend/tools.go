@@ -26,7 +26,7 @@ type EntryDraft struct {
 	CategoryID  string `json:"categoryId,omitempty"`
 	ToAccountID string `json:"toAccountId,omitempty"`
 	Date        string `json:"date"`
-	Time        string `json:"time,omitempty"`
+	Time        string `json:"time,omitempty" jsonschema:"Локальное время HH:mm, необязательно"`
 	Note        string `json:"note,omitempty"`
 	Tags        string `json:"tags,omitempty"`
 }
@@ -49,7 +49,15 @@ func filtered(s State, f Filter) []Entry {
 		}
 		out = append(out, e)
 	}
-	slices.SortStableFunc(out, func(a, b Entry) int { return strings.Compare(b.Date, a.Date) })
+	slices.SortStableFunc(out, func(a, b Entry) int {
+		if date := strings.Compare(b.Date, a.Date); date != 0 {
+			return date
+		}
+		if clock := strings.Compare(b.Time, a.Time); clock != 0 {
+			return clock
+		}
+		return strings.Compare(b.ID, a.ID)
+	})
 	return out
 }
 func summary(s State, f Filter) map[string]any {
