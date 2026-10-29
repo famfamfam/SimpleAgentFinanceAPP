@@ -772,3 +772,50 @@ test("a second account can be added from a transfer without losing its draft", a
     toAccountId: to.id,
   });
 });
+
+
+test("grouped category icons filter by section and persist a new icon", async ({ page }) => {
+  await ready(page);
+  await page.getByRole("link", { name: "Настройки", exact: true }).click();
+  await page.getByRole("button", { name: "Добавить категорию", exact: true }).click();
+  await page.getByLabel("Название", { exact: true }).fill("Поездки на метро");
+  await page.getByLabel("Раздел значков", { exact: true }).selectOption("transport");
+  await expect(page.locator(".icon-choice:visible")).toHaveCount(16);
+  await expect(page.getByRole("button", { name: "Фрукты", exact: true })).not.toBeVisible();
+  await page.getByRole("button", { name: "Метро", exact: true }).click();
+  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  expect((await state(page)).state.categories.find(c => c.name === "Поездки на метро").icon).toBe("subway");
+  await page.getByRole("button", { name: "Добавить категорию", exact: true }).click();
+  await page.getByLabel("Поиск значка").fill("стоматология");
+  await expect(page.locator(".icon-choice:visible")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Стоматология", exact: true })).toBeVisible();
+});
+
+test("quick assistant keeps the manual draft across return and restart without sending it", async ({ page }) => {
+  await ready(page);
+  await page.getByRole("button", { name: "Добавить", exact: true }).click();
+  await page.getByLabel("Сумма", { exact: true }).fill("500");
+  await page.getByLabel("Дата", { exact: true }).fill("2026-10-20");
+  await page.getByLabel("Время", { exact: true }).fill("08:15");
+  await page.locator("summary").click();
+  await page.getByLabel("Комментарий", { exact: true }).fill("Кофе");
+  await page.getByRole("button", { name: "Добавить через помощника", exact: true }).click();
+  await expect(page.locator("#ai-text")).toHaveValue("Расход 500 ₽ Кофе");
+  await expect(page.locator("#ai-text")).toBeFocused();
+  expect((await page.evaluate(async () => (await import("/db.js")).meta("ai-queue"))) || []).toHaveLength(0);
+  await page.getByRole("button", { name: "Назад к операции", exact: true }).click();
+  await expect(page.getByLabel("Дата", { exact: true })).toHaveValue("2026-10-20");
+  await expect(page.getByLabel("Время", { exact: true })).toHaveValue("08:15");
+  await page.getByLabel("Сумма", { exact: true }).fill("501");
+  await page.getByRole("button", { name: "Закрыть", exact: true }).click();
+  await expect(page.locator("#modal")).not.toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: "Назад к операции", exact: true }).click();
+  await expect(page.getByLabel("Сумма", { exact: true })).toHaveValue("501");
+  await expect(page.getByLabel("Комментарий", { exact: true })).toHaveValue("Кофе");
+  await page.getByRole("button", { name: "Кафе", exact: true }).click();
+  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(page.locator("#modal")).not.toBeVisible();
+  expect((await state(page)).state.entries).toHaveLength(1);
+  await expect(page.getByRole("button", { name: "Назад к операции", exact: true })).not.toBeVisible();
+});

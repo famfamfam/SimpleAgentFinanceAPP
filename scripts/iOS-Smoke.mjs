@@ -82,7 +82,7 @@ try {
   assert(
     page,
     standalone
-      ? "Open Свои from the Home Screen first."
+      ? "Open Финансы from the Home Screen first."
       : "Open the finance application in Safari first.",
   );
   assert.equal(

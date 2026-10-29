@@ -1,3 +1,5 @@
+import { APP_VERSION } from "./release.js";
+import { paths, iconNames, iconGroups } from "./icons.js";
 import * as db from "./db.js";
 import { api, sync } from "./sync.js";
 import {
@@ -34,115 +36,10 @@ let current,
   draftTimer,
   recording = null,
   readyMs = 0,
-  swRegistration;
-const paths = {
-  apple:
-    "M12 7c-8-5-12 3-8 10 3 6 5 4 8 4s5 2 8-4c4-7 0-15-8-10Zm0 0c0-5 3-6 5-6M12 7 9 3",
-  bread: "M4 10a5 5 0 0 1 1-10h14a5 5 0 0 1 1 10v11H4V10Zm4 0v5m4-5v5m4-5v5",
-  pizza:
-    "M3 20 11 3a20 20 0 0 1 11 11L3 20Zm6-12a17 17 0 0 1 9 9M10 13h.01m4 2h.01",
-  cake: "M3 10h18v12H3V10Zm0 5c3-3 3 3 6 0s3 3 6 0 3 3 6 0M8 10V6m8 4V6M8 3v1m8-1v1",
-  bottle: "M9 2h6v5l3 5v10H6V12l3-5V2Zm-3 12h12M9 5h6",
-  restaurant:
-    "M4 2v7a3 3 0 0 0 6 0V2M7 2v20M18 2c-4 4-4 9 0 10h2V2h-2Zm2 10v10",
-  baby: "M12 4a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 0V1l4 2-4 1M8 12h.01m8 0h.01M8 16c2 3 6 3 8 0",
-  family:
-    "M8 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm9 1a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM2 22v-7a6 6 0 0 1 10-4m3 1a5 5 0 0 1 7 4v6M12 13a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm-4 9v-2a4 4 0 0 1 8 0v2",
-  gift: "M3 8h18v5H3V8Zm2 5v9h14v-9M12 8v14M12 8C2 8 4 0 9 3l3 5Zm0 0c10 0 8-8 3-5l-3 5Z",
-  flowers:
-    "M12 8c-5-10-13 0-5 3-9 5 0 12 5 5 5 7 14 0 5-5 8-3 0-13-5-3Zm0 8v7m0-3-5-2m5 4 5-3",
-  beauty: "m7 3 7 7M5 6l3-3 13 13-3 3L5 6Zm-2 8 4-4 6 6-4 4-6-6Zm0 0-1 8 7-2",
-  scissors:
-    "M5 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm0 10a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm2-5L21 1M7 15l14 8M8 8l8 8",
-  dumbbell:
-    "m6 4-3 3 14 14 3-3L6 4ZM4 2 1 5m21 14-3 3M10 14l4-4M2 10l8-8m4 20 8-8",
-  football:
-    "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 5 5 4-2 6H9l-2-6 5-4Zm0 0V2M7 11 3 8m14 3 4-3M9 17l-3 3m9-3 3 3",
-  music:
-    "M9 18V4l12-2v14M9 8l12-2M5 16a4 3 0 1 0 0 6 4 3 0 0 0 0-6Zm12-2a4 3 0 1 0 0 6 4 3 0 0 0 0-6Z",
-  cinema:
-    "M3 3h18v18H3V3Zm4 0v18m10-18v18M3 8h4M3 16h4m10-8h4m-4 8h4M10 8l5 4-5 4V8Z",
-  camera: "M3 6h5l2-3h4l2 3h5v15H3V6Zm9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z",
-  beach:
-    "M2 12c2-14 18-14 20 0-4-3-6 3-10 0-4 3-6-3-10 0Zm10-10v18c0 4 5 4 5 0",
-  hotel: "M5 2h14v20H5V2Zm4 20v-5h6v5M8 6h2m4 0h2M8 10h2m4 0h2M8 14h2m4 0h2",
-  world:
-    "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 0c-7 6-7 14 0 20 7-6 7-14 0-20ZM2 12h20M4 6h16M4 18h16",
-  fuel: "M3 22V4h11v18H3Zm0-12h11M14 13h2v6a3 3 0 0 0 6 0V8l-5-5M18 4v6h4",
-  bike: "M5 13a4 4 0 1 0 0 8 4 4 0 0 0 0-8Zm14 0a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM5 17l5-9 5 9H5Zm5-9h7l2 9M8 5h4m3-2h3l1 4",
-  train:
-    "M5 4c0-3 14-3 14 0v14H5V4Zm0 7h14M8 18l-3 4m11-4 3 4M8 15h.01m8 0h.01M12 3v8",
-  parking: "M3 2h18v20H3V2Zm6 16V6h5a4 4 0 0 1 0 8H9",
-  ship: "M3 14 12 9l9 5-4 7H7l-4-7Zm4-2V5h10v7M12 5V1M2 23c3-3 4 1 7 0s4-1 6 0 4-3 7 0",
-  bank: "m2 7 10-5 10 5H2Zm2 4v7m5-7v7m6-7v7m5-7v7M2 22h20M3 19h18",
-  cash: "M2 5h20v14H2V5Zm10 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM5 8v1m14 6v1M5 16v-1m14-6V8",
-  coins:
-    "M4 9c0-5 16-5 16 0s-16 5-16 0Zm0 0v4c0 5 16 5 16 0V9M4 13v5c0 5 16 5 16 0v-5",
-  card: "M2 4h20v16H2V4Zm0 5h20M5 16h5",
-  briefcase: "M3 7h18v15H3V7Zm5 0V2h8v5M3 13l9 3 9-3M10 13h4v5h-4v-5Z",
-  computer: "M2 3h20v14H2V3Zm10 14v5M7 22h10",
-  phone: "M6 2h12v20H6V2Zm4 3h4m-3 16h2",
-  wifi: "M2 7c6-6 14-6 20 0M5 11c4-4 10-4 14 0M8 15c2-2 6-2 8 0M12 20h.01",
-  bulb: "M8 16c-8-8-2-17 4-14 10-3 11 8 4 14v4H8v-4Zm1 7h6M9 16h6",
-  water: "M12 2C8 9 3 12 3 16a9 7 0 0 0 18 0c0-4-5-7-9-14ZM7 16c0 3 2 4 4 4",
-  hammer: "m3 5 6-4 8 8-3 3-4-4-3 1-4-4Zm9 5L3 20l2 2 10-10",
-  charity: "M2 15h5l4-4c3-3 6 1 3 3l-3 3h5l5-5c3-3 5 1 2 4l-6 6H6l-4-2V15Z",
-  doctor:
-    "M4 2v8a5 5 0 0 0 10 0V2M2 2h4m6 0h4M9 15v3a5 5 0 0 0 10 0v-4M19 8a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z",
-  star: "m12 2 3 7 8 1-6 5 2 8-7-4-7 4 2-8-6-5 8-1 3-7Z",
-
-  book: "M12 5C8 2 4 3 2 4v15c4-2 7-1 10 1 3-2 6-3 10-1V4c-4-2-7-1-10 1Zm0 0v15M5 8l4 1M15 9l4-1M5 12l4 1M15 13l4-1",
-  tent: "m3 21 9-18 9 18H3Zm5 0 4-9 4 9M9 3l3 6 3-6",
-  tag: "M3 3h9l10 10-9 9L3 12V3Zm5 4h.01",
-  parcel: "m3 7 9-5 9 5v11l-9 5-9-5V7Zm0 0 9 5 9-5M12 12v11M7 5l9 5v4",
-  shirt: "m8 3-6 4 3 5 3-2v11h8V10l3 2 3-5-6-4a4 4 0 0 1-8 0Z",
-  paw: "M8 12c2-4 6-4 8 0l3 4c3 5-3 7-7 4-4 3-10 1-7-4l3-4ZM6 4a2 3 0 1 0 0 6 2 3 0 0 0 0-6Zm6-3a2 3 0 1 0 0 6 2 3 0 0 0 0-6Zm6 3a2 3 0 1 0 0 6 2 3 0 0 0 0-6Z",
-  receipt:
-    "m5 2 2 1 2-1 3 1 3-1 2 1 2-1v20l-3-2-4 2-4-2-3 2V2ZM8 7h8M8 11h8M8 15h5",
-  plane: "m2 11 8-2 6-7 3 1-3 6 6 3-1 2-7-1-4 8-2-1 1-8-5 2-2-3Z",
-  devices: "M3 3h18v12H3V3Zm5 12v5m-3 1h10M15 10h7v12h-7V10Z",
-  pot: "M4 8h16v12H4V8Zm-2 4h2m16 0h2M3 5h18M8 5a4 4 0 0 1 8 0",
-  brush: "m14 2 8 8-7 7-8-8 7-7ZM7 9 4 12l3 3-5 5 2 2 5-5 3 3 3-3",
-  washer:
-    "M3 2h18v20H3V2Zm0 5h18M7 4h.01M11 4h.01M12 10a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9Z",
-  gamepad:
-    "M7 6h10c4 0 6 13 3 14-2 1-4-3-5-3H9c-1 0-3 4-5 3C1 19 3 6 7 6Zm1 3v6m-3-3h6m6-2h.01m2 3h.01M12 6V2h5",
-  car: "m5 4-3 8v7h20v-7l-3-8H5ZM2 12h20M5 19v3m14-3v3M6 15h.01M18 15h.01",
-  medical: "M3 7h18v15H3V7Zm5 0V3h8v4M10 10h4v3h3v4h-3v3h-4v-3H7v-4h3v-3Z",
-  shoe: "m3 4 6 2 3 6 9 4v5H2V10l1-6Zm9 8-3 2m7 0-2 2M2 18h19",
-  plus: "M12 5v14M5 12h14",
-  overview: "M4 13h6v7H4zM14 4h6v16h-6zM4 4h6v5H4z",
-  list: "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01",
-  spark: "m12 3 2.7 6.3L21 12l-6.3 2.7L12 21l-2.7-6.3L3 12l6.3-2.7z",
-  settings:
-    "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4",
-  left: "m14 6-6 6 6 6",
-  right: "m10 6 6 6-6 6",
-  close: "m6 6 12 12M6 18 18 6",
-  sync: "M20 7v5h-5M4 17v-5h5M6 7a7 7 0 0 1 12-1l2 3M4 15l2 3a7 7 0 0 0 12-1",
-  down: "m6 9 6 6 6-6",
-  arrowDown: "M12 4v16m-6-6 6 6 6-6",
-  arrowUp: "M12 20V4m-6 6 6-6 6 6",
-  basket: "m4 9 2 11h12l2-11H4Zm4 0 4-6 4 6M9 13v3m6-3v3",
-  cup: "M5 4h11v10a5.5 5.5 0 0 1-11 0V4Zm11 2h3a3 3 0 0 1 0 6h-3M3 22h15",
-  bus: "M5 5c0-2 14-2 14 0v13H5V5Zm0 6h14M8 18v3m8-3v3M8 14h.01M16 14h.01",
-  home: "m3 11 9-8 9 8M5 10v11h14V10M10 21v-7h4v7",
-  heart:
-    "M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z",
-  bag: "M5 7h14l1 14H4L5 7Zm3 0V5a4 4 0 0 1 8 0v2",
-  sun: "M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5",
-  dots: "M5 12h.01M12 12h.01M19 12h.01",
-  wallet: "M3 6h17v15H3V6Zm0 0 14-4v4M16 12h5v5h-5z",
-  mic: "M9 4a3 3 0 0 1 6 0v8a3 3 0 0 1-6 0V4Zm-3 8a6 6 0 0 0 12 0M12 18v4M9 22h6",
-  photo: "M3 5h18v15H3V5Zm0 11 6-6 7 7 3-3 2 2M16 9h.01",
-  edit: "m15 4 5 5M4 20l4-1L21 6l-5-5L3 14l-1 7z",
-  trash: "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7",
-  cloud: "M7 18a5 5 0 1 1 0-10 6 6 0 0 1 11 2 4 4 0 0 1 0 8H7Z",
-  users:
-    "M9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8M2 21v-3a7 7 0 0 1 14 0v3M17 4a4 4 0 0 1 0 7M19 15a5 5 0 0 1 3 5",
-  key: "M8 5a5 5 0 1 0 0 10A5 5 0 0 0 8 5Zm5 5h9m-4 0v4m3-4v3",
-  transfer: "M3 7h17m-5-5 5 5-5 5M21 17H4m5-5-5 5 5 5",
-};
+  swRegistration,
+  entryReturn = null,
+  updateReady = false,
+  applyingUpdate = false;
 const icon = (name, cls = "") =>
   `<svg class="svg ${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name] || paths.dots}"/></svg>`;
 const btn = (action, label, cls = "secondary", extra = "") =>
@@ -184,6 +81,7 @@ async function refresh() {
     draftBook = current.settings.bookId;
     aiText = (await db.meta("ai-draft:" + draftBook)) || "";
     aiAttachment = null;
+    entryReturn = (await db.meta("entry-draft:" + draftBook)) || null;
   }
   current.settings.aiPending = ((await db.meta("ai-queue")) || []).filter(
     (x) => x.bookId === current.settings.bookId,
@@ -331,11 +229,11 @@ function settingsView() {
     )
     .join(
       "",
-    )}</section><section class="panel"><h3>Данные и приложение</h3><div class="stack spaced">${btn("import", "Импортировать XLSX")}${btn("export", "Выгрузить XLSX")}${btn("backup", "Скачать локальную резервную копию")}${btn("archives", "Локальные архивы книг")}${btn("restore", "Восстановить локальную копию")}${btn("storage", "Проверить постоянное хранение")}${btn("diagnostics", "Скорость и диагностика")}</div><p class="small spaced">Импорт и экспорт XLSX работают без аккаунта через сервер. Без сети можно сохранить резервную копию JSON.</p><p class="install-hint">iPhone: Safari → Поделиться → На экран «Домой».<br>Android: меню Chrome → Установить приложение.<br>После загрузки отметки «Готово без сети» приложение можно открывать в авиарежиме.</p><p class="small spaced" id="offline-ready">Проверяем офлайн-запуск…</p></section></div>`;
+    )}</section><section class="panel"><h3>Данные и приложение</h3><div class="stack spaced">${btn("import", "Импортировать XLSX")}${btn("export", "Выгрузить XLSX")}${btn("backup", "Скачать локальную резервную копию")}${btn("archives", "Локальные архивы книг")}${btn("restore", "Восстановить локальную копию")}${btn("storage", "Проверить постоянное хранение")}${btn("diagnostics", "Скорость и диагностика")}${btn("check-update", "Проверить обновления")}</div><p class="small spaced">Импорт и экспорт XLSX работают без аккаунта через сервер. Без сети можно сохранить резервную копию JSON.</p><p class="install-hint">iPhone: Safari → Поделиться → На экран «Домой».<br>Android: меню Chrome → Установить приложение.<br>После загрузки отметки «Готово без сети» приложение можно открывать в авиарежиме.</p><p class="small spaced" id="offline-ready">Проверяем офлайн-запуск…</p></section></div>`;
 }
 function assistantView() {
   const queued = current.settings.aiPending || 0;
-  return `<div class="assistant"><div class="assistant-intro"><span class="brand-mark">✧</span><p class="eyebrow">МЕНЬШЕ РУЧНОГО ВВОДА</p><h1>Расскажите, что потратили</h1><p class="small">Напишите, запишите голос или приложите чек. Помощник подготовит операции — вы сможете проверить их перед сохранением.</p><div class="suggestions">${["Вчера продукты 850 рублей", "Сколько потратили на кафе в этом месяце?"].map((x) => btn("suggestion", esc(x), "pill", `data-text="${esc(x)}"`)).join("")}</div></div>${!current.settings.connected ? '<div class="error-banner">Подключите синхронизацию в настройках для работы помощника. Введенный запрос можно сохранить в очередь.</div>' : ""}<form id="ai-form" class="ai-input"><label hidden for="ai-text">Сообщение помощнику</label><textarea id="ai-text" placeholder="Например: вчера кофе 250 и продукты 1 380" maxlength="4096">${esc(aiText)}</textarea><p class="attachment" id="ai-attachment">${aiAttachment ? esc(aiAttachment.label) : ""}</p><div class="ai-tools"><div class="row">${btn("ai-photo", icon("photo"), "icon-button", 'aria-label="Приложить фото чека"')}${btn("ai-record", icon("mic"), "icon-button", 'aria-label="Записать голос"')}${aiAttachment ? btn("ai-clear", icon("close"), "icon-button", 'aria-label="Убрать вложение"') : ""}</div><button class="primary" type="submit">Отправить ${icon("arrowUp")}</button></div></form><p class="small spaced" id="ai-status">${queued ? `Запросов в очереди: ${queued}` : "Данные передаются модели только после отправки."}</p>${aiResults
+  return `<div class="assistant">${entryReturn ? `<aside class="draft-banner"><span>Черновик операции сохранён</span>${btn("entry-return", "Назад к операции", "secondary")}</aside>` : ""}<div class="assistant-intro"><span class="brand-mark">✧</span><p class="eyebrow">МЕНЬШЕ РУЧНОГО ВВОДА</p><h1>Расскажите, что потратили</h1><p class="small">Напишите, запишите голос или приложите чек. Помощник подготовит операции — вы сможете проверить их перед сохранением.</p><div class="suggestions">${["Вчера продукты 850 рублей", "Сколько потратили на кафе в этом месяце?"].map((x) => btn("suggestion", esc(x), "pill", `data-text="${esc(x)}"`)).join("")}</div></div>${!current.settings.connected ? '<div class="error-banner">Подключите синхронизацию в настройках для работы помощника. Введенный запрос можно сохранить в очередь.</div>' : ""}<form id="ai-form" class="ai-input"><label hidden for="ai-text">Сообщение помощнику</label><textarea id="ai-text" placeholder="Например: вчера кофе 250 и продукты 1 380" maxlength="4096">${esc(aiText)}</textarea><p class="attachment" id="ai-attachment">${aiAttachment ? esc(aiAttachment.label) : ""}</p><div class="ai-tools"><div class="row">${btn("ai-photo", icon("photo"), "icon-button", 'aria-label="Приложить фото чека"')}${btn("ai-record", icon("mic"), "icon-button", 'aria-label="Записать голос"')}${aiAttachment ? btn("ai-clear", icon("close"), "icon-button", 'aria-label="Убрать вложение"') : ""}</div><button class="primary" type="submit">Отправить ${icon("arrowUp")}</button></div></form><p class="small spaced" id="ai-status">${queued ? `Запросов в очереди: ${queued}` : "Данные передаются модели только после отправки."}</p>${aiResults
     .filter((x) => x.bookId === current.settings.bookId)
     .slice(-5)
     .reverse()
@@ -366,7 +264,7 @@ function render() {
         : current.pending.length
           ? `${current.pending.length} в очереди`
           : "Сохранено";
-  root.innerHTML = `<div class="shell"><header class="topbar"><div class="brand"><span class="brand-mark">₽</span><span>свои</span></div><div class="row"><span class="status"><i class="dot ${offline || current.pending.length ? "offline" : ""}"></i>${status}</span>${btn("sync", icon("sync"), "icon-button", 'aria-label="Синхронизировать"')}</div></header>${current.settings.revoked ? '<div class="error-banner">Доступ к общей книге отозван. Локальная копия закрыта. Скачайте свою резервную копию и выйдите в настройках.</div>' : ""}${issues.length ? `<div class="error-banner">${issues.length} изменений требуют внимания. ${btn("conflicts", "Разобрать", "text-button")}</div>` : ""}${current.settings.revoked && view !== "settings" ? "" : view === "entries" ? entriesView() : view === "assistant" ? assistantView() : view === "settings" ? settingsView() : overview()}</div><nav class="nav" aria-label="Основная навигация">${[
+  root.innerHTML = `<div class="shell"><header class="topbar"><div class="brand"><img class="app-icon" src="/icon.svg" width="36" height="36" alt=""><span>Финансы</span></div><div class="row"><span class="status"><i class="dot ${offline || current.pending.length ? "offline" : ""}"></i>${status}</span>${btn("sync", icon("sync"), "icon-button", 'aria-label="Синхронизировать"')}</div></header><aside id="app-update" class="update-banner" ${updateReady ? "" : "hidden"}><span>Новая версия готова</span>${btn("apply-update", "Обновить", "secondary")}</aside>${current.settings.revoked ? '<div class="error-banner">Доступ к общей книге отозван. Локальная копия закрыта. Скачайте свою резервную копию и выйдите в настройках.</div>' : ""}${issues.length ? `<div class="error-banner">${issues.length} изменений требуют внимания. ${btn("conflicts", "Разобрать", "text-button")}</div>` : ""}${current.settings.revoked && view !== "settings" ? "" : view === "entries" ? entriesView() : view === "assistant" ? assistantView() : view === "settings" ? settingsView() : overview()}</div><nav class="nav" aria-label="Основная навигация">${[
     ["overview", "Обзор", "overview"],
     ["entries", "Операции", "list"],
     ["assistant", "Помощник", "spark"],
@@ -440,7 +338,7 @@ function modal(title, content, submit, cancel) {
       }
     });
 }
-function entryForm(entry) {
+function entryForm(entry, restored) {
   const bookId = current.settings.bookId;
   const existing = !!entry;
   if (
@@ -460,7 +358,9 @@ function entryForm(entry) {
     );
     return;
   }
-  let draft = entry
+  let draft = restored
+    ? { ...restored.draft }
+    : entry
     ? { ...entry }
     : {
         id: crypto.randomUUID(),
@@ -478,7 +378,7 @@ function entryForm(entry) {
         author: me?.user.id || "local",
         editor: me?.user.id || "local",
       };
-  let expanded = false;
+  let expanded = restored?.expanded || false;
   const remember = () => {
     draft = {
       ...draft,
@@ -522,7 +422,7 @@ function entryForm(entry) {
           ),
         )
         .join("")}</div>
-      <input class="amount-input" name="amount" inputmode="decimal" enterkeyhint="done" placeholder="0" value="${esc(draft.amount)}" aria-label="Сумма" required autocomplete="off"><p class="amount-currency">РОССИЙСКИЙ РУБЛЬ</p>
+      <div class="amount-entry"><input class="amount-input" name="amount" inputmode="decimal" enterkeyhint="done" placeholder="0" value="${esc(draft.amount)}" aria-label="Сумма" required autocomplete="off">${existing ? "" : btn("entry-assistant", icon("spark") + "<span>Помощник</span>", "amount-assistant", 'aria-label="Добавить через помощника"')}</div><p class="amount-currency">РОССИЙСКИЙ РУБЛЬ</p>
       <div class="row between field-heading"><label for="entry-account">${draft.kind === "transfer" ? "Откуда" : "Счет"}</label>${btn("entry-new-account", icon("plus") + "Новый счет", "text-button")}</div><select id="entry-account" name="accountId">${opts(
         current.state.accounts.filter((x) => !x.deleted),
         draft.accountId,
@@ -563,12 +463,39 @@ function entryForm(entry) {
         };
         validateEntry(item, current.state);
         await db.save("entry", item, bookId);
+        if (entryReturn?.draft.id === draft.id) {
+          await db.setMeta("entry-draft:" + bookId, null);
+          entryReturn = null;
+        }
         dialog.close();
         await refresh();
         toast(existing ? "Изменения сохранены" : "Сохранено на устройстве");
         backgroundSync();
       },
+      restored ? () => {
+        remember();
+        entryReturn = { draft, expanded };
+        db.setMeta("entry-draft:" + bookId, entryReturn)
+          .then(() => dialog.close()).catch(fail);
+      } : undefined,
     );
+    dialog.querySelector('[data-action="entry-assistant"]')?.addEventListener("click", async () => {
+      try {
+        if (current.settings.bookId !== bookId) throw Error("Книга изменилась. Откройте операцию заново");
+        remember();
+        entryReturn = { draft, expanded };
+        await db.setMeta("entry-draft:" + bookId, entryReturn);
+        if (!aiText.trim() && (draft.amount || draft.note)) {
+          aiText = `${draft.kind === "income" ? "Доход" : draft.kind === "transfer" ? "Перевод" : "Расход"} ${draft.amount ? draft.amount + " ₽" : ""} ${draft.note}`.trim().slice(0, 4096);
+          await db.setMeta("ai-draft:" + bookId, aiText);
+        }
+        dialog.close();
+        location.hash = "assistant";
+        view = "assistant";
+        render();
+        document.querySelector("#ai-text").focus();
+      } catch (error) { fail(error); }
+    });
     dialog.querySelectorAll('[data-action="entry-kind"]').forEach((button) =>
       button.addEventListener("click", () => {
         remember();
@@ -661,73 +588,6 @@ function entryForm(entry) {
   if (!existing)
     setTimeout(() => dialog.querySelector("[name=amount]")?.focus(), 50);
 }
-const iconNames = {
-  apple: "Фрукты",
-  bread: "Хлеб",
-  pizza: "Пицца",
-  cake: "Торт",
-  bottle: "Напитки",
-  restaurant: "Ресторан",
-  baby: "Дети",
-  family: "Семья",
-  gift: "Подарки",
-  flowers: "Цветы",
-  beauty: "Красота",
-  scissors: "Парикмахерская",
-  dumbbell: "Спорт",
-  football: "Футбол",
-  music: "Музыка",
-  cinema: "Кино",
-  camera: "Фотография",
-  beach: "Путешествия",
-  hotel: "Отель",
-  world: "За границей",
-  fuel: "Бензин",
-  bike: "Велосипед",
-  train: "Поезд",
-  parking: "Парковка",
-  ship: "Корабль",
-  bank: "Банк",
-  cash: "Наличные",
-  coins: "Сбережения",
-  card: "Карта",
-  briefcase: "Работа",
-  computer: "Компьютер",
-  phone: "Телефон",
-  wifi: "Интернет",
-  bulb: "Электричество",
-  water: "Вода",
-  hammer: "Стройка",
-  charity: "Благотворительность",
-  doctor: "Врач",
-  star: "Избранное",
-
-  basket: "Продукты",
-  cup: "Кафе",
-  bus: "Транспорт",
-  home: "Дом",
-  heart: "Здоровье",
-  bag: "Покупки",
-  wallet: "Кошелек",
-  dots: "Другое",
-  plus: "Плюс",
-  book: "Образование",
-  tent: "Отдых",
-  tag: "Жилье",
-  parcel: "Посылка",
-  shirt: "Одежда",
-  paw: "Животные",
-  receipt: "Чек",
-  plane: "Самолет",
-  devices: "Техника",
-  pot: "Кухня",
-  brush: "Ремонт",
-  washer: "Бытовая техника",
-  gamepad: "Игры",
-  car: "Машина",
-  medical: "Аптечка",
-  shoe: "Обувь",
-};
 const palette = [
   "#9915ad",
   "#af18bc",
@@ -971,7 +831,7 @@ function catalogForm(entity, id, context = {}) {
       : isAccount
         ? "Новый счет"
         : "Новая категория",
-    `<form><label for="catalog-name">Название</label><div class="row catalog-name">${isAccount ? "" : `<span id="catalog-preview" class="category-icon" data-color="${esc(item.color)}">${icon(item.icon)}</span>`}<input id="catalog-name" name="name" value="${esc(item.name)}" maxlength="80" required></div>${isAccount ? `<label>Начальный остаток</label><input name="opening" inputmode="decimal" value="${esc(item.opening)}" required>` : `<label>Тип</label><select name="kind" ${existing || context.kind ? "disabled" : ""}><option value="expense" ${item.kind === "expense" ? "selected" : ""}>Расходы</option><option value="income" ${item.kind === "income" ? "selected" : ""}>Доходы</option></select><input type="hidden" name="color" value="${esc(item.color)}"><input type="hidden" name="icon" value="${esc(item.icon)}"><label for="icon-search">Значок</label><input id="icon-search" type="search" placeholder="Например: кафе, транспорт, спорт" aria-label="Поиск значка"><div class="icon-picker" role="group" aria-label="Иконка категории">${[...new Set(icons)].map((x, index) => `<button type="button" class="icon-choice" data-icon="${x}" data-index="${index}" aria-label="${iconNames[x]}" title="${iconNames[x]}" aria-pressed="${x === item.icon}" ${index >= 16 && x !== item.icon ? "hidden" : ""}>${icon(x)}</button>`).join("")}</div><p class="small" id="icon-empty" hidden>Значок не найден. Попробуйте другое название.</p>${btn("more-icons", `Все значки (${new Set(icons).size})`, "secondary full", 'aria-expanded="false"')}<label>Цвет</label><div class="color-strip" role="group" aria-label="Цвет категории">${favoriteColors.map((x) => colorChoice(x, item.color)).join("")}</div><details class="color-details"><summary>Больше цветов</summary><p class="small">${palette.length} готовых оттенков</p><div class="color-palette" role="group" aria-label="Палитра цветов">${palette.map((x) => colorChoice(x, item.color)).join("")}</div><label>Свой цвет<input type="color" id="custom-color" value="${esc(item.color)}"></label></details>`}<p class="form-error" role="alert"></p><div class="form-actions">${existing ? btn("archive-catalog", "В архив", "danger", `data-id="${item.id}" data-entity="${entity}"`) : ""}${context.cancel ? btn("close", "Назад к операции", "secondary") : ""}<button class="primary" type="submit">Сохранить</button></div></form>`,
+    `<form><label for="catalog-name">Название</label><div class="row catalog-name">${isAccount ? "" : `<span id="catalog-preview" class="category-icon" data-color="${esc(item.color)}">${icon(item.icon)}</span>`}<input id="catalog-name" name="name" value="${esc(item.name)}" maxlength="80" required></div>${isAccount ? `<label>Начальный остаток</label><input name="opening" inputmode="decimal" value="${esc(item.opening)}" required>` : `<label>Тип</label><select name="kind" ${existing || context.kind ? "disabled" : ""}><option value="expense" ${item.kind === "expense" ? "selected" : ""}>Расходы</option><option value="income" ${item.kind === "income" ? "selected" : ""}>Доходы</option></select><input type="hidden" name="color" value="${esc(item.color)}"><input type="hidden" name="icon" value="${esc(item.icon)}"><label for="icon-search">Значок</label><input id="icon-search" type="search" placeholder="Например: кафе, транспорт, спорт" aria-label="Поиск значка"><label for="icon-group">Раздел значков</label><select id="icon-group"><option value="popular">Популярные</option><option value="all">Все значки</option>${iconGroups.map((group) => `<option value="${group.id}">${group.name}</option>`).join("")}</select><div class="icon-picker" role="group" aria-label="Иконка категории">${[...new Set(icons)].map((x, index) => `<button type="button" class="icon-choice" data-icon="${x}" data-index="${index}" aria-label="${iconNames[x]}" title="${iconNames[x]}" aria-pressed="${x === item.icon}" ${index >= 16 && x !== item.icon ? "hidden" : ""}>${icon(x)}</button>`).join("")}</div><p class="small" id="icon-empty" hidden>Значок не найден. Попробуйте другое название.</p>${btn("more-icons", `Все значки (${new Set(icons).size})`, "secondary full", 'aria-expanded="false"')}<label>Цвет</label><div class="color-strip" role="group" aria-label="Цвет категории">${favoriteColors.map((x) => colorChoice(x, item.color)).join("")}</div><details class="color-details"><summary>Больше цветов</summary><p class="small">${palette.length} готовых оттенков</p><div class="color-palette" role="group" aria-label="Палитра цветов">${palette.map((x) => colorChoice(x, item.color)).join("")}</div><label>Свой цвет<input type="color" id="custom-color" value="${esc(item.color)}"></label></details>`}<p class="form-error" role="alert"></p><div class="form-actions">${existing ? btn("archive-catalog", "В архив", "danger", `data-id="${item.id}" data-entity="${entity}"`) : ""}${context.cancel ? btn("close", "Назад к операции", "secondary") : ""}<button class="primary" type="submit">Сохранить</button></div></form>`,
     async (data) => {
       const next = { ...item, name: data.get("name").trim() };
       if (!next.name) throw Error("Укажите название");
@@ -1000,20 +860,22 @@ function catalogForm(entity, id, context = {}) {
     context.cancel,
   );
   if (!isAccount) {
-    let allIcons = false;
     const filterIcons = () => {
       const query = dialog
         .querySelector("#icon-search")
         .value.trim()
         .toLocaleLowerCase();
+      const section = dialog.querySelector("#icon-group").value;
+      const group = iconGroups.find((group) => group.id === section);
       let visible = 0;
       dialog.querySelectorAll("[data-icon]").forEach((button) => {
         const selected = button.getAttribute("aria-pressed") === "true";
         button.hidden = !(
           (query ||
-            allIcons ||
+            section !== "popular" ||
             Number(button.dataset.index) < 16 ||
             selected) &&
+          (!group || group.icons.includes(button.dataset.icon)) &&
           `${iconNames[button.dataset.icon]} ${button.dataset.icon}`
             .toLocaleLowerCase()
             .includes(query)
@@ -1031,14 +893,16 @@ function catalogForm(entity, id, context = {}) {
         }
       });
     dialog.querySelector("#icon-search").addEventListener("input", filterIcons);
+    dialog.querySelector("#icon-group").addEventListener("change", filterIcons);
     dialog
       .querySelector('[data-action="more-icons"]')
       .addEventListener("click", (event) => {
-        allIcons = !allIcons;
-        event.currentTarget.textContent = allIcons
+        const select = dialog.querySelector("#icon-group");
+        select.value = select.value === "all" ? "popular" : "all";
+        event.currentTarget.textContent = select.value === "all"
           ? "Основные значки"
           : `Все значки (${new Set(icons).size})`;
-        event.currentTarget.setAttribute("aria-expanded", String(allIcons));
+        event.currentTarget.setAttribute("aria-expanded", String(select.value === "all"));
         filterIcons();
       });
     dialog.querySelectorAll("[data-icon]").forEach((button) =>
@@ -1227,7 +1091,7 @@ async function offlineReady() {
   try {
     const registration = await navigator.serviceWorker?.getRegistration();
     target.textContent = registration?.active
-      ? "Готово без сети · версия 0.1.0"
+      ? `Готово без сети · версия ${APP_VERSION}`
       : "Первичная загрузка: оставьте приложение открытым с сетью.";
   } catch {
     target.textContent = "Офлайн-кеш недоступен: нужен HTTPS или localhost.";
@@ -1480,6 +1344,7 @@ async function processAI() {
           result: response,
           prompt: item.input.text,
           saved: false,
+          entryDraftId: item.entryDraftId,
         });
       await db.setMeta("ai-results", results.slice(-20));
       const latest = (await db.meta("ai-queue")) || [];
@@ -1570,6 +1435,10 @@ async function aiReview(id, asOne = false) {
       );
       saved.saved = true;
       await db.setMeta("ai-results", aiResults);
+      if (saved.entryDraftId && entryReturn?.draft.id === saved.entryDraftId) {
+        await db.setMeta("entry-draft:" + bookId, null);
+        entryReturn = null;
+      }
       dialog.close();
       await refresh();
       toast("Операции сохранены на устройстве");
@@ -2060,6 +1929,15 @@ document.addEventListener("click", (event) => {
             target.disabled = false;
           }
           break;
+        case "entry-return":
+          entryForm(null, entryReturn);
+          break;
+        case "check-update":
+          await checkUpdates(true);
+          break;
+        case "apply-update":
+          await applyUpdate();
+          break;
         case "suggestion":
           aiText = target.dataset.text;
           document.querySelector("#ai-text").value = target.dataset.text;
@@ -2130,14 +2008,14 @@ document.addEventListener("submit", async (event) => {
     const input = {
       id: crypto.randomUUID(),
       text,
-      date: today(),
-      accountId: account || current.state.accounts.find((x) => !x.deleted)?.id,
+      date: entryReturn?.draft.date || today(),
+      accountId: entryReturn?.draft.accountId || account || current.state.accounts.find((x) => !x.deleted)?.id,
       previous,
       ...(aiAttachment?.image ? { image: aiAttachment.image } : {}),
       ...(aiAttachment?.audio ? { audio: aiAttachment.audio } : {}),
     };
     const queue = (await db.meta("ai-queue")) || [];
-    queue.push({ bookId, input });
+    queue.push({ bookId, input, entryDraftId: entryReturn?.draft.id });
     await db.setMeta("ai-queue", queue);
     clearTimeout(draftTimer);
     await db.setMeta("ai-draft:" + bookId, "");
@@ -2177,8 +2055,54 @@ window.addEventListener("online", () => {
 });
 window.addEventListener("offline", () => refresh().catch(fail));
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) backgroundSync();
+  if (!document.hidden) {
+    backgroundSync();
+    checkUpdates().catch(() => {});
+  }
 });
+function showUpdate() {
+  updateReady = true;
+  const banner = document.querySelector("#app-update");
+  if (banner) banner.hidden = false;
+}
+async function checkUpdates(manual = false) {
+  if (!navigator.onLine) {
+    if (manual) toast("Для проверки обновлений подключитесь к сети");
+    return;
+  }
+  if (!swRegistration) {
+    if (manual) toast("Офлайн-кеш ещё не готов. Повторите после загрузки приложения");
+    return;
+  }
+  if (!manual && Date.now() - (checkUpdates.last || 0) < 60000) return;
+  checkUpdates.last = Date.now();
+  await swRegistration.update();
+  if (swRegistration.waiting) showUpdate();
+  if (manual) toast(updateReady ? "Новая версия готова: нажмите «Обновить»" : "Проверка выполнена. Если есть новая версия, кнопка появится после её загрузки");
+}
+async function applyUpdate() {
+  if (dialog.open || recording || aiAttachment) {
+    toast("Сначала сохраните или закройте форму и закончите работу с вложением");
+    return;
+  }
+  const worker = swRegistration?.waiting;
+  if (!worker) {
+    updateReady = false;
+    render();
+    await checkUpdates(true);
+    return;
+  }
+  clearTimeout(draftTimer);
+  await db.setMeta("ai-draft:" + current.settings.bookId, aiText);
+  applyingUpdate = true;
+  worker.postMessage("ACTIVATE_UPDATE");
+  setTimeout(() => {
+    if (applyingUpdate) {
+      applyingUpdate = false;
+      toast("Обновление не завершилось. Сохраните данные и откройте приложение заново");
+    }
+  }, 15000);
+}
 async function start() {
   if (!isSecureContext || !crypto.randomUUID || !indexedDB)
     throw Error(
@@ -2197,23 +2121,20 @@ async function start() {
   });
   try {
     if ("serviceWorker" in navigator) {
-      swRegistration = await navigator.serviceWorker.register("/sw.js");
-      swRegistration.addEventListener("updatefound", () => {
+      swRegistration = await navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" });
+      const watchUpdate = () => {
         const worker = swRegistration.installing;
         worker?.addEventListener("statechange", () => {
-          if (
-            worker.state === "installed" &&
-            navigator.serviceWorker.controller
-          )
-            toast(
-              "Новая версия готова. Закройте приложение и откройте снова после сохранения.",
-            );
+          if (worker.state === "installed" && navigator.serviceWorker.controller) showUpdate();
         });
+      };
+      swRegistration.addEventListener("updatefound", watchUpdate);
+      watchUpdate();
+      if (swRegistration.waiting) showUpdate();
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (applyingUpdate) location.reload();
+        else offlineReady();
       });
-      navigator.serviceWorker.addEventListener(
-        "controllerchange",
-        offlineReady,
-      );
     }
   } catch (error) {
     console.info("Offline cache unavailable", error);

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { paths, iconNames, iconGroups, categoryIcons } from "../backend/web/icons.js";
 import {
   cents,
   decimal,
@@ -9,6 +10,15 @@ import {
   escapeHTML,
   entrySignature,
 } from "../backend/web/model.js";
+test("all category icons belong to one named group and have vector artwork", () => {
+  assert.equal(iconGroups.length, 12);
+  assert.equal(categoryIcons.length, 166);
+  assert.equal(new Set(categoryIcons).size, categoryIcons.length);
+  for (const id of categoryIcons) {
+    assert.ok(iconNames[id], `Missing label: ${id}`);
+    assert.ok(paths[id], `Missing artwork: ${id}`);
+  }
+});
 test("money stays exact in minor units", () => {
   assert.equal(cents("0,29"), 29);
   assert.equal(cents("999999999.99"), 99999999999);

@@ -1,15 +1,18 @@
-const VERSION = "finance-v0.1.0-20261029.6";
+const VERSION = "finance-dev";
 const ASSETS = [
   "/",
   "/index.html",
   "/style.css",
   "/app.js",
   "/model.js",
+  "/icons.js",
+  "/release.js",
   "/db.js",
   "/sync.js",
   "/manifest.webmanifest",
   "/icon.svg",
   "/icon-192.png",
+  "/icon-180.png",
   "/icon-512.png",
 ];
 self.addEventListener("install", (event) =>
