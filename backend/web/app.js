@@ -426,7 +426,8 @@ function entryForm(entry, restored) {
           ),
         )
         .join("")}</div>
-      <div class="amount-entry"><input class="amount-input" name="amount" inputmode="decimal" enterkeyhint="done" placeholder="0" value="${esc(draft.amount)}" aria-label="Сумма" required autocomplete="off">${existing ? "" : btn("entry-assistant", icon("spark") + "<span>Помощник</span>", "amount-assistant", 'aria-label="Добавить через помощника"')}</div><p class="amount-currency">РОССИЙСКИЙ РУБЛЬ</p>
+      ${existing ? "" : btn("entry-assistant", icon("spark") + "<span>Добавить через помощника<small>Текст, голос или чек</small></span>", "entry-assistant", 'aria-label="Добавить через помощника"')}
+      <input class="amount-input" name="amount" inputmode="decimal" enterkeyhint="done" placeholder="0" value="${esc(draft.amount)}" aria-label="Сумма" required autocomplete="off"><p class="amount-currency">РОССИЙСКИЙ РУБЛЬ</p>
       <div class="row between field-heading"><label for="entry-account">${draft.kind === "transfer" ? "Откуда" : "Счет"}</label>${btn("entry-new-account", icon("plus") + "Новый счет", "text-button")}</div><select id="entry-account" name="accountId">${opts(
         current.state.accounts.filter((x) => !x.deleted),
         draft.accountId,
