@@ -343,8 +343,41 @@ Redis сохраняет лимиты на диск. Лимит в кабине�
 до пяти минут. Дампы обычного обновления хранятся отдельно и автоматически не удаляются.
 
 На сервере проверены запуск службы и восстановление дампа в отдельную временную БД:
-хеши книг совпали. Копии пока лежат на том же сервере; для защиты от потери сервера
-нужна выгрузка в отдельное хранилище. Дамп и `.env` содержат закрытые данные.
+хеши книг совпали. Базовый скрипт оставляет копии на том же сервере; для защиты от
+его потери нужна выгрузка в отдельное хранилище. Дамп и `.env` содержат закрытые данные.
+
+### Включение в бэкап Hestia
+
+Hestia не видит PostgreSQL внутри Docker. Для нее есть
+`scripts/publish-hestia-backup.sh`: после успешного дампа он публикует
+`/home/zhozho/.finance-backup/finance-latest.tar`. Внутри — БД, `.env`, исходники
+в Git-bundle, ревизии и инструкция восстановления. Каталог закрыт правами root:700,
+пакет — 600; в веб-каталогах он не появляется.
+
+Hestia включает его как User Directories в архив пользователя `zhozho` и отправляет
+через настроенное у нее хранилище. Это штатный раздел
+[резервного копирования Hestia](https://hestiacp.com/docs/user-guide/backups).
+
+Перед включением добавьте в исключения User Directories только
+`.finance-backup/.incoming`, сохранив остальные правила. Сам `.finance-backup`
+и все User Directories исключать нельзя. Затем от root:
+
+```sh
+install -d -m 700 /home/zhozho/.finance-backup
+install -d -m 755 /etc/systemd/system/finance-backup.service.d
+install -m 644 deploy/finance-backup-hestia.conf /etc/systemd/system/finance-backup.service.d/hestia.conf
+systemctl daemon-reload
+systemctl start finance-backup.service
+```
+
+Drop-in не меняет файлы Hestia. Он запускает публикацию после дампа; до нее Hestia
+видит предыдущий готовый пакет. Для другого пользователя замените `zhozho`
+в drop-in и путях. Планируйте дамп раньше бэкапа Hestia: в этой установке это
+05:00–05:05 и 05:10 по Москве. Перед ручным бэкапом Hestia запустите
+`systemctl start finance-backup.service`, чтобы обновить пакет.
+
+Порядок восстановления — в [deploy/RESTORE.md](deploy/RESTORE.md).
+Записи, оставшиеся только в браузере без синхронизации, в серверный бэкап не входят.
 
 ## Ограничения MVP
 
