@@ -1,6 +1,12 @@
 name: finance
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 services:
   db:
+    logging: *logging
     image: postgres:17.8-alpine
     restart: unless-stopped
     environment:
@@ -16,6 +22,7 @@ services:
       retries: 20
     networks: [private]
   redis:
+    logging: *logging
     image: redis:8.0.5-alpine
     restart: unless-stopped
     command:
@@ -37,6 +44,7 @@ services:
       retries: 20
     networks: [private]
   api:
+    logging: *logging
     build:
       context: .
       args:
@@ -74,6 +82,7 @@ services:
       retries: 12
       start_period: 10s
   https:
+    logging: *logging
     build:
       context: .
       dockerfile: deploy/Dockerfile.caddy

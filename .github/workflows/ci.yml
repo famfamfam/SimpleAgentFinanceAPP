@@ -41,7 +41,7 @@ jobs:
       - run: go test -race ./...
       - name: Backup and deployment scripts
         run: |
-          tar -cf - scripts/backup.sh scripts/update.sh scripts/publish-hestia-backup.sh deploy/RESTORE.md tests/backup.sh |
+          tar -cf - scripts/backup.sh scripts/update.sh scripts/publish-hestia-backup.sh scripts/cleanup.sh deploy/RESTORE.md tests/backup.sh |
             docker run --rm -i --network none golang:1.26 sh -c 'mkdir /test && tar -xf - -C /test && sh /test/tests/backup.sh'
       - run: npm ci
       - run: npm test

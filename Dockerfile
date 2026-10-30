@@ -9,6 +9,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.buildVersion=${APP_
 FROM scratch
 ARG APP_VERSION=dev
 LABEL org.opencontainers.image.revision=$APP_VERSION
+LABEL io.financeapp.component=api
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /finance /finance
 USER 65532:65532

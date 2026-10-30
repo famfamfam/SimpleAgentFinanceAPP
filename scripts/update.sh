@@ -1,12 +1,40 @@
 #!/bin/sh
 set -eu
 umask 077
-cd "$(dirname "$0")/.."
+release=''
+if test "$#" = 1; then
+    case "$1" in /*) ;; *) echo 'Use an absolute installation path' >&2; exit 1 ;; esac
+    release=$(cd "$(dirname "$0")" && pwd)
+    for file in image.tar project.bundle revision image install.sh SHA256SUMS; do
+        test -f "$release/$file" && test ! -L "$release/$file" || { echo "Missing release file: $file" >&2; exit 1; }
+    done
+    (cd "$release" && sha256sum image.tar project.bundle revision image install.sh | cmp - SHA256SUMS)
+    expected=$(cat "$release/revision")
+    printf '%s\n' "$expected" | grep -Eq '^[a-f0-9]{40}$' || { echo 'Invalid release revision' >&2; exit 1; }
+    test "$(git bundle list-heads "$release/project.bundle" HEAD | cut -d' ' -f1)" = "$expected" || { echo 'Bundle does not match release' >&2; exit 1; }
+    if test ! -d "$1/.git"; then
+        git clone "$release/project.bundle" "$1"
+        chmod 700 "$1"
+    fi
+    cd "$1"
+elif test "$#" = 0; then
+    cd "$(dirname "$0")/.."
+else
+    echo 'Usage: sh install.sh /absolute/project/path' >&2; exit 1
+fi
 test -f .env || { echo 'Create .env before deploying' >&2; exit 1; }
 mkdir -p backups
 mkdir backups/.maintenance-lock || { echo 'An update or backup is running; check backups/.maintenance-lock' >&2; exit 1; }
 trap 'rmdir backups/.maintenance-lock' EXIT
 test -z "$(git status --porcelain)" || { echo 'Commit or remove uncommitted files before deploying' >&2; exit 1; }
+if test -n "$release"; then
+    git fetch "$release/project.bundle" HEAD
+    git merge --ff-only "$expected"
+    docker load -i "$release/image.tar"
+    PREBUILT_IMAGE=$(cat "$release/image")
+    case "$PREBUILT_IMAGE" in financeapp:*) ;; *) echo 'Unexpected image repository' >&2; exit 1 ;; esac
+    test "$(docker image inspect --format '{{index .Config.Labels "io.financeapp.component"}}' "$PREBUILT_IMAGE")" = api || { echo 'Not a Finance release image' >&2; exit 1; }
+fi
 container=$(docker compose ps -q api)
 previous=not-started
 if test -n "$container"; then previous=$(docker inspect --format '{{.Image}}' "$container"); fi
@@ -35,4 +63,13 @@ docker compose up -d --no-deps --no-build --wait --wait-timeout 90 api
 awk '!/^(APP_IMAGE|APP_VERSION)=/' .env > .env.next
 printf 'APP_IMAGE=%s\nAPP_VERSION=%s\n' "$APP_IMAGE" "$APP_VERSION" >> .env.next
 mv .env.next .env
+current=$(docker image inspect --format '{{.Id}}' "$APP_IMAGE")
+test -n "$current" || { echo 'Cannot identify deployed image' >&2; exit 1; }
+if test "$previous" = "$current" && test -f backups/retained-images; then previous=$(sed -n '2p' backups/retained-images); fi
+printf '%s\n%s\n' "$current" "$previous" > backups/retained-images.next
+mv backups/retained-images.next backups/retained-images
+if test -n "$release"; then rm -f -- "$release/image.tar"; fi
+rmdir backups/.maintenance-lock
+trap - EXIT
+if ! sh scripts/cleanup.sh; then echo 'Update succeeded; inspect cleanup failure separately' >&2; fi
 printf 'Updated to %s. Database backup: %s\n' "$revision" "$backup"

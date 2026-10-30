@@ -2,6 +2,7 @@
 docs
 data
 tmp
+releases
 .cache
 .env
 .env.*

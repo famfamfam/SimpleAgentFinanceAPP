@@ -35,8 +35,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Start-Local.ps1
 
 На Linux заполните `.env` по [.env.example](.env.example) и выполните
 `sh scripts/update.sh`. Команда подходит для первого запуска и обновлений;
-она разворачивает закоммиченную версию кода. Настройка HTTPS и переменных описана
-в [DEPLOYMENT.md](DEPLOYMENT.md).
+она разворачивает закоммиченную версию кода. Для сервера можно собрать один архив
+на ПК через `scripts/Build-Release.ps1` и установить без сборки на сервере.
+Настройка HTTPS и порядок обновления — в [DEPLOYMENT.md](DEPLOYMENT.md).
 
 Локальный HTTP подходит для компьютера и Android через USB. Для установки на iPhone
 и работы вне localhost нужен доверенный HTTPS.

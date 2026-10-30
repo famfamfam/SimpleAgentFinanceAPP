@@ -8,7 +8,7 @@ user="finance-backup-test-$$"
 export FIXTURE="$fixture" FIXTURE_USER="$user"
 trap 'rm -rf -- "$fixture" "/home/$user" "/usr/local/hestia/data/users/$user"' EXIT
 mkdir -p "$fixture/repo/scripts" "$fixture/repo/deploy" "$fixture/bin" "/home/$user" "/usr/local/hestia/data/users/$user"
-cp "$source/scripts/backup.sh" "$source/scripts/update.sh" "$source/scripts/publish-hestia-backup.sh" "$fixture/repo/scripts/"
+cp "$source/scripts/backup.sh" "$source/scripts/update.sh" "$source/scripts/publish-hestia-backup.sh" "$source/scripts/cleanup.sh" "$fixture/repo/scripts/"
 cp "$source/deploy/RESTORE.md" "$fixture/repo/deploy/"
 cat > "$fixture/bin/getent" <<'EOF'
 #!/bin/sh
@@ -20,8 +20,20 @@ set -eu
 printf '%s\n' "$*" >> "$FIXTURE/calls"
 case "$*" in
   'compose ps -q api') test -f "$FIXTURE/no-api" || printf 'fixture-api\n' ;;
-  'inspect --format {{.Image}} fixture-api') printf 'fixture-old-image\n' ;;
+  'inspect --format {{.Image}} fixture-api') if test -f "$FIXTURE/active-image"; then cat "$FIXTURE/active-image"; else printf 'fixture-old-image\n'; fi ;;
   inspect*) cat "$FIXTURE/runtime" ;;
+  'image inspect --format {{.Id}} '*) printf 'sha256:1111111111111111111111111111111111111111111111111111111111111111\n' ;;
+  'image inspect --format {{index .Config.Labels "io.financeapp.component"}} '*)
+    case "$*" in *99999999*) printf 'other\n';; *) printf 'api\n';; esac ;;
+  'image inspect --format {{index .Config.Labels "org.opencontainers.image.revision"}} '*)
+    case "$*" in *99999999*) printf 'unknown-revision\n';; *) git rev-parse --short HEAD;; esac ;;
+  'image inspect --format {{range .RepoTags}}{{println .}}{{end}} '*)
+    case "$*" in
+      *33333333*) printf 'financeapp:old-a\nfinanceapp:old-b\n';;
+      *55555555*) printf 'financeapp:shared\nother-app:shared\n';;
+    esac ;;
+  'image ls '*) if test -f "$FIXTURE/images"; then cat "$FIXTURE/images"; fi ;;
+  'ps -aq --filter ancestor='*) case "$*" in *44444444*) printf 'other-app-container\n';; esac ;;
   'compose exec -T db pg_dump '*)
     target=''
     previous=''
@@ -34,6 +46,7 @@ case "$*" in
   'compose cp '*) cp "${3#db:}" "$4" ;;
   'compose exec -T db rm '*) rm -- "$6" ;;
   'compose run --rm --no-deps api migrate') test ! -f "$FIXTURE/fail-migration" ;;
+  'compose up -d --no-deps --no-build --wait --wait-timeout 90 api') test ! -f "$FIXTURE/fail-health" ;;
 esac
 EOF
 chmod +x "$fixture/bin/"*
@@ -110,4 +123,49 @@ test ! -d backups/.hestia-publish-lock
 printf "USER='*'\n" > "/usr/local/hestia/data/users/$user/backup-excludes.conf"
 expect_failure sh scripts/publish-hestia-backup.sh "$user"
 test "$before" = "$(sha256sum "$published")"
-printf 'Backup checks passed: shared lock, first deployment, snapshot revision, bundle recovery, failure preservation.\n'
+
+# A single archive installer validates all payload files before changing the checkout.
+mkdir "$fixture/release"
+cp scripts/update.sh "$fixture/release/install.sh"
+git bundle create "$fixture/release/project.bundle" --all
+git rev-parse HEAD > "$fixture/release/revision"
+printf 'financeapp:%s\n' "$(git rev-parse --short HEAD)" > "$fixture/release/image"
+printf 'fixture image\n' > "$fixture/release/image.tar"
+(cd "$fixture/release" && sha256sum image.tar project.bundle revision image install.sh > SHA256SUMS)
+rm "$fixture/fail-migration"
+package_head=$(git rev-parse HEAD)
+git checkout -q --detach "$first"
+sh "$fixture/release/install.sh" "$fixture/repo" > /dev/null
+test "$(git rev-parse HEAD)" = "$package_head"
+test ! -f "$fixture/release/image.tar"
+printf 'corrupt image\n' > "$fixture/release/image.tar"
+: > "$fixture/calls"
+expect_failure sh "$fixture/release/install.sh" "$fixture/repo"
+test ! -s "$fixture/calls"
+
+# Cleanup keeps current/previous and any image referenced by another container or tag.
+current=sha256:1111111111111111111111111111111111111111111111111111111111111111
+previous=sha256:2222222222222222222222222222222222222222222222222222222222222222
+printf '%s\n%s\n' "$current" "$previous" > backups/retained-images
+printf '%s\n' "$current" "$previous" \
+  sha256:3333333333333333333333333333333333333333333333333333333333333333 \
+  sha256:4444444444444444444444444444444444444444444444444444444444444444 \
+  sha256:5555555555555555555555555555555555555555555555555555555555555555 \
+  sha256:9999999999999999999999999999999999999999999999999999999999999999 > "$fixture/images"
+: > "$fixture/calls"
+sh scripts/cleanup.sh > /dev/null
+grep '^image rm ' "$fixture/calls" > "$fixture/removed"
+printf 'image rm financeapp:old-a\nimage rm financeapp:old-b\n' > "$fixture/expected"
+cmp "$fixture/removed" "$fixture/expected"
+test ! -d backups/.maintenance-lock
+printf '%s\n' "$current" > "$fixture/active-image"
+sh scripts/update.sh > /dev/null
+test "$(sed -n '2p' backups/retained-images)" = "$previous"
+touch "$fixture/fail-health"
+environment=$(sha256sum .env backups/retained-images)
+: > "$fixture/calls"
+expect_failure sh scripts/update.sh
+test "$environment" = "$(sha256sum .env backups/retained-images)"
+test -z "$(grep '^image rm ' "$fixture/calls" || true)"
+test ! -d backups/.maintenance-lock
+printf 'Backup/release checks passed: shared lock, first deployment, snapshot revision, archive validation, scoped image cleanup.\n'

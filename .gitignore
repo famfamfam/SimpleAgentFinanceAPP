@@ -5,6 +5,7 @@
 /backups/
 /data/
 /tmp/
+/releases/
 /.cache/
 /node_modules/
 /test-results/

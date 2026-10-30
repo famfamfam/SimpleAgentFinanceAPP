@@ -62,12 +62,12 @@ npm run test:e2e
 и томов хоста. В Bash из корня репозитория:
 
 ```sh
-tar -cf - scripts/backup.sh scripts/update.sh scripts/publish-hestia-backup.sh deploy/RESTORE.md tests/backup.sh |
+tar -cf - scripts/backup.sh scripts/update.sh scripts/publish-hestia-backup.sh scripts/cleanup.sh deploy/RESTORE.md tests/backup.sh |
   docker run --rm -i --network none golang:1.26 sh -c 'mkdir /test && tar -xf - -C /test && sh /test/tests/backup.sh'
 ```
 
 Проверка покрывает общую блокировку, первый деплой, ревизию из снимка, восстановление
-Git-bundle и сохранность предыдущего пакета при ошибке. Команды PostgreSQL здесь
+Git-bundle, установку архива, адресную очистку образов и сохранность предыдущего релиза при ошибке. Команды PostgreSQL здесь
 подставные; реальное восстановление дампа проверяется отдельно.
 
 GitHub Actions запускает `go vet`, Go-тесты с `-race` и PostgreSQL/Redis, Node-тесты,
