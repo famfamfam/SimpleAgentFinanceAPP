@@ -1,11 +1,77 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"net/http/httptest"
 	"testing"
 	"time"
 )
+
+func TestCanceledMCPToolReleasesDatabaseConnection(t *testing.T) {
+	a := integrationApp(t)
+	server := httptest.NewServer(a.routes())
+	defer server.Close()
+	client, _, _ := registerClient(t, server.URL, "MCP cancellation")
+	book := newID()
+	call(t, client, "POST", server.URL+"/api/books", map[string]string{"id": book, "name": "MCP"}, 200)
+	token := call(t, client, "POST", server.URL+"/api/books/"+book+"/integrations", map[string]any{"name": "Test", "write": false}, 200)
+	lock, err := a.db.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(context.Background())
+	if _, err = lock.Exec(context.Background(), `LOCK TABLE books IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := httptest.NewRequest("POST", "/mcp", bytes.NewReader(jsonBytes(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "list_catalogs", "arguments": map[string]any{}},
+	}))).WithContext(ctx)
+	r.Header.Set("Authorization", "Bearer "+stringField(token, "token"))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	r.Header.Set("MCP-Protocol-Version", "2025-06-18")
+	done := make(chan struct{})
+	go func() { defer close(done); a.mcpHandler().ServeHTTP(httptest.NewRecorder(), r) }()
+	defer func() {
+		lock.Rollback(context.Background())
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("MCP handler did not exit after releasing test lock")
+		}
+	}()
+	deadline := time.Now().Add(time.Second)
+	for {
+		var waiting bool
+		err = a.db.QueryRow(context.Background(), `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE relation='books'::regclass AND NOT granted)`).Scan(&waiting)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("MCP tool did not reach the locked table")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("canceled MCP tool kept waiting for SQL lock")
+	}
+	deadline = time.Now().Add(time.Second)
+	for a.db.Stat().AcquiredConns() > 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if acquired := a.db.Stat().AcquiredConns(); acquired != 1 {
+		t.Fatal("MCP connection was not released; only test lock should remain", acquired)
+	}
+}
 
 func TestCanceledMutationRollsBackAndCanBeRetried(t *testing.T) {
 	a := integrationApp(t)

@@ -106,11 +106,24 @@ func summary(s State, f Filter) map[string]any {
 type integrationContext struct {
 	user, book string
 	write      bool
+	request    context.Context
 }
 type integrationKey struct{}
 
 func (a *App) mcpHandler() http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "finance", Version: buildVersion}, nil)
+	// The SDK detaches legacy MCP calls from HTTP cancellation, even in stateless mode.
+	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			i := ctx.Value(integrationKey{}).(integrationContext)
+			deadline, _ := i.request.Deadline() // endpoint always supplies the deadline.
+			ctx, cancel := context.WithDeadline(ctx, deadline)
+			stop := context.AfterFunc(i.request, cancel)
+			defer stop()
+			defer cancel()
+			return next(ctx, method, req)
+		}
+	})
 	type Empty struct{}
 	mcp.AddTool(server, &mcp.Tool{Name: "list_catalogs", Description: "Счета и категории доступной книги. Только RUB."}, func(ctx context.Context, _ *mcp.CallToolRequest, _ Empty) (*mcp.CallToolResult, any, error) {
 		i := ctx.Value(integrationKey{}).(integrationContext)
@@ -173,6 +186,7 @@ func (a *App) mcpHandler() http.Handler {
 		if err = a.limit(r, "mcp:"+hash(token), 120, time.Minute); err != nil {
 			return err
 		}
+		i.request = r.Context()
 		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), integrationKey{}, i)))
 		return nil
 	})
