@@ -8,8 +8,10 @@ if (-not (Test-Path -LiteralPath '.env')) {
     $taskSecret = [Convert]::ToBase64String($taskBytes)
     $taskRandom.GetBytes($taskBytes)
     $taskPassword = ([BitConverter]::ToString($taskBytes)).Replace('-', '').ToLowerInvariant()
+    $taskRandom.GetBytes($taskBytes)
+    $taskRegistrationPassword = ([BitConverter]::ToString($taskBytes)).Replace('-', '').ToLowerInvariant()
     $taskRandom.Dispose()
-    @("APP_SECRET=$taskSecret", "POSTGRES_PASSWORD=$taskPassword", 'API_PORT=18080', 'OPENROUTER_API_KEY=', 'OPENROUTER_MODEL=xiaomi/mimo-v2.6-flash') | Set-Content -LiteralPath '.env' -Encoding ASCII
+    @("APP_SECRET=$taskSecret", "POSTGRES_PASSWORD=$taskPassword", "REGISTRATION_PASSWORD=$taskRegistrationPassword", 'API_PORT=18080', 'OPENROUTER_API_KEY=', 'OPENROUTER_MODEL=xiaomi/mimo-v2.6-flash') | Set-Content -LiteralPath '.env' -Encoding ASCII
 }
 $taskLines = Get-Content -LiteralPath '.env'
 if (-not $HostName) {

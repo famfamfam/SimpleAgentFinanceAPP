@@ -24,14 +24,15 @@ var assets embed.FS
 var buildVersion = "dev"
 
 type App struct {
-	db         *pgxpool.Pool
-	redis      *redis.Client
-	secret     string
-	origin     string
-	secure     bool
-	openrouter string
-	model      string
-	client     *http.Client
+	db                   *pgxpool.Pool
+	redis                *redis.Client
+	secret               string
+	registrationPassword string
+	origin               string
+	secure               bool
+	openrouter           string
+	model                string
+	client               *http.Client
 }
 
 func main() {
@@ -63,6 +64,10 @@ func run(ctx context.Context) error {
 	if len(secret) < 32 {
 		return errors.New("APP_SECRET must have at least 32 characters")
 	}
+	registrationPassword := os.Getenv("REGISTRATION_PASSWORD")
+	if registrationPassword == "" {
+		return errors.New("REGISTRATION_PASSWORD must be set")
+	}
 	if _, err := aiDailyBudget(); err != nil {
 		return err
 	}
@@ -89,7 +94,7 @@ func run(ctx context.Context) error {
 	if err = cache.Ping(ctx).Err(); err != nil {
 		return err
 	}
-	a := &App{db: pool, redis: cache, secret: secret, origin: strings.TrimRight(os.Getenv("PUBLIC_URL"), "/"), secure: os.Getenv("SECURE_COOKIES") == "true", openrouter: os.Getenv("OPENROUTER_API_KEY"), model: env("OPENROUTER_MODEL", "xiaomi/mimo-v2.6-flash"), client: &http.Client{Timeout: 75 * time.Second}}
+	a := &App{db: pool, redis: cache, secret: secret, registrationPassword: registrationPassword, origin: strings.TrimRight(os.Getenv("PUBLIC_URL"), "/"), secure: os.Getenv("SECURE_COOKIES") == "true", openrouter: os.Getenv("OPENROUTER_API_KEY"), model: env("OPENROUTER_MODEL", "xiaomi/mimo-v2.6-flash"), client: &http.Client{Timeout: 75 * time.Second}}
 	go a.cleanup(ctx)
 	server := &http.Server{Addr: env("LISTEN_ADDR", ":8080"), Handler: a.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
 	return serve(ctx, server)

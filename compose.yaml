@@ -47,6 +47,7 @@ services:
       DATABASE_URL: postgres://finance:${POSTGRES_PASSWORD}@db:5432/finance?sslmode=disable
       REDIS_URL: redis://redis:6379/0
       APP_SECRET: ${APP_SECRET:?Set APP_SECRET in .env}
+      REGISTRATION_PASSWORD: ${REGISTRATION_PASSWORD:?Set REGISTRATION_PASSWORD in .env}
       PUBLIC_URL: ${PUBLIC_URL:-}
       SECURE_COOKIES: ${SECURE_COOKIES:-false}
       TRUST_PROXY: ${TRUST_PROXY:-false}

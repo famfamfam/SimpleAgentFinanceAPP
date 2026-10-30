@@ -1001,11 +1001,12 @@ async function ensureUser() {
   return new Promise((resolve, reject) => {
     let finished = false;
     promptForm(
-      "Ваше имя",
-      '<label for="nickname">Как вас называть?</label><input id="nickname" name="nickname" maxlength="80" placeholder="Например, Саша" required>',
+      "Подключение к серверу",
+      '<p class="small">Для регистрации нужен пароль владельца сервера. После регистрации сохраните личный ключ для входа с других устройств.</p><label for="nickname">Как вас называть?</label><input id="nickname" name="nickname" maxlength="80" placeholder="Например, Саша" required><label for="registration-password">Пароль доступа</label><input id="registration-password" name="password" type="password" maxlength="1024" autocomplete="current-password" required>',
       async (data) => {
         const result = await api("/api/register", {
           nickname: data.get("nickname"),
+          password: data.get("password"),
         });
         me = await api("/api/me");
         finished = true;

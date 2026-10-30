@@ -209,11 +209,18 @@ func (a *App) register(w http.ResponseWriter, r *http.Request) error {
 	if err := a.limit(r, "register:"+clientIP(r), 10, time.Hour); err != nil {
 		return err
 	}
+	if a.registrationPassword == "" {
+		return apiError{503, "Регистрация пока не настроена"}
+	}
 	var in struct {
 		Nickname string `json:"nickname"`
+		Password string `json:"password"`
 	}
 	if err := body(r, &in); err != nil {
 		return err
+	}
+	if len(in.Password) > 1024 || !hmac.Equal([]byte(hash(in.Password)), []byte(hash(a.registrationPassword))) {
+		return apiError{401, "Неверный пароль доступа"}
 	}
 	if !validName(in.Nickname) {
 		return bad("Укажите имя до 80 символов")

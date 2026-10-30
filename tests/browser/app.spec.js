@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { resolve, extname } from "node:path";
 const base = process.env.TEST_URL || "http://localhost:18080";
+const registrationPassword = process.env.TEST_REGISTRATION_PASSWORD || "ci-only-registration-password";
 async function ready(page) {
   await page.goto("/");
   await expect(
@@ -31,7 +32,7 @@ async function state(page) {
 async function createConnected(context, page) {
   await ready(page);
   const registered = await context.request.post(base + "/api/register", {
-    data: { nickname: "Browser test" },
+    data: { nickname: "Browser test", password: registrationPassword },
   });
   expect(registered.ok()).toBeTruthy();
   const user = (await registered.json()).user;
@@ -290,6 +291,10 @@ test("registration waits for recovery key acknowledgement and the key restores t
   await page
     .getByLabel("Как вас называть?", { exact: true })
     .fill("Проверка ключа");
+  await page.getByLabel("Пароль доступа", { exact: true }).fill("incorrect-access-password");
+  await page.getByRole("button", { name: "Продолжить", exact: true }).click();
+  await expect(page.locator(".form-error")).toContainText("Неверный пароль доступа");
+  await page.getByLabel("Пароль доступа", { exact: true }).fill(registrationPassword);
   await page.getByRole("button", { name: "Продолжить", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Ключ восстановления", exact: true }),
@@ -303,6 +308,7 @@ test("registration waits for recovery key acknowledgement and the key restores t
   await expect
     .poll(async () => (await state(page)).settings.connected)
     .toBe(true);
+  expect(await page.evaluate(async () => JSON.stringify(await (await import("/db.js")).backup()))).not.toContain(registrationPassword);
   const user = (await state(page)).settings.userId;
   const context = await browser.newContext({
     viewport: { width: 393, height: 852 },

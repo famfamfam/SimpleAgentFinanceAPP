@@ -25,6 +25,8 @@ jobs:
       DATABASE_URL: postgres://finance:ci-only-password@localhost:5432/finance?sslmode=disable
       REDIS_URL: redis://localhost:6379/0
       APP_SECRET: ci-only-secret-with-at-least-32-characters
+      REGISTRATION_PASSWORD: ci-only-registration-password
+      TEST_REGISTRATION_PASSWORD: ci-only-registration-password
       LISTEN_ADDR: :18080
     steps:
       - uses: actions/checkout@v4
