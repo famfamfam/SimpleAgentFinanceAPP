@@ -447,6 +447,18 @@ test("inline category creation preserves the complete operation draft and suppor
   await expect(page.locator(".entry time")).toHaveText("00:00");
 });
 
+test("opening an entry never steals focus back from a selected field", async ({ page }) => {
+  await ready(page);
+  const focused = await page.evaluate(async () => {
+    document.querySelector('[data-action="new-entry"]').click();
+    const time = document.querySelector("#entry-time");
+    time.focus();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    return document.activeElement === time;
+  });
+  expect(focused).toBe(true);
+});
+
 test("canceling a nested category and expanding categories never loses the amount", async ({
   page,
 }) => {

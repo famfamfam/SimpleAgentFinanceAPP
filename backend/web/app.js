@@ -590,7 +590,7 @@ function entryForm(entry, restored) {
   };
   draw();
   if (!existing)
-    setTimeout(() => dialog.querySelector("[name=amount]")?.focus(), 50);
+    dialog.querySelector("[name=amount]")?.focus();
 }
 const palette = [
   "#9915ad",
