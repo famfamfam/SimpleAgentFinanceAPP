@@ -85,47 +85,70 @@ func run(ctx context.Context) error {
 	if len(os.Args) > 1 && os.Args[1] == "migrate" {
 		return nil
 	}
-	opt, err := redis.ParseURL(env("REDIS_URL", "redis://localhost:6379/0"))
+	cache, err := newRedisClient(env("REDIS_URL", "redis://localhost:6379/0"))
 	if err != nil {
 		return err
 	}
-	cache := redis.NewClient(opt)
 	defer cache.Close()
 	if err = cache.Ping(ctx).Err(); err != nil {
 		return err
 	}
 	a := &App{db: pool, redis: cache, secret: secret, registrationPassword: registrationPassword, origin: strings.TrimRight(os.Getenv("PUBLIC_URL"), "/"), secure: os.Getenv("SECURE_COOKIES") == "true", openrouter: os.Getenv("OPENROUTER_API_KEY"), model: env("OPENROUTER_MODEL", "xiaomi/mimo-v2.6-flash"), client: &http.Client{Timeout: 75 * time.Second}}
-	go a.cleanup(ctx)
+	defer a.client.CloseIdleConnections()
+	workerCtx, stopWorker := context.WithCancel(ctx)
+	workerDone := make(chan struct{})
+	go func() { defer close(workerDone); a.cleanup(workerCtx) }()
+	defer func() { stopWorker(); <-workerDone }()
 	server := &http.Server{Addr: env("LISTEN_ADDR", ":8080"), Handler: a.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
-	return serve(ctx, server)
+	// Drain requests before closing pools, with headroom below Docker's 90s stop timeout.
+	return serve(ctx, server, requestTimeout+5*time.Second)
 }
 
-func serve(ctx context.Context, server *http.Server) error {
-	stopped := make(chan error, 1)
-	go func() {
-		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 75*time.Second)
+func newRedisClient(address string) (*redis.Client, error) {
+	options, err := redis.ParseURL(address)
+	if err != nil {
+		return nil, err
+	}
+	options.ContextTimeoutEnabled = true
+	return redis.NewClient(options), nil
+}
+
+func serve(ctx context.Context, server *http.Server, shutdownTimeout time.Duration) error {
+	listening := make(chan error, 1)
+	go func() { listening <- server.ListenAndServe() }()
+	slog.Info("listening", "address", server.Addr)
+	select {
+	case err := <-listening:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		err := server.Shutdown(shutdown)
 		if err != nil {
 			server.Close()
 		}
-		stopped <- err
-	}()
-	slog.Info("listening", "address", server.Addr)
-	err := server.ListenAndServe()
-	if errors.Is(err, http.ErrServerClosed) {
-		// Keep database and Redis connections open until active handlers finish.
-		return <-stopped
+		listenErr := <-listening
+		if err != nil {
+			return err
+		}
+		if errors.Is(listenErr, http.ErrServerClosed) {
+			return nil
+		}
+		return listenErr
 	}
-	return err
 }
 
 func (a *App) cleanup(ctx context.Context) {
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	for {
-		if err := a.cleanupExpired(ctx); err != nil && ctx.Err() == nil {
+		passCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := a.cleanupExpired(passCtx)
+		cancel()
+		if err != nil && ctx.Err() == nil {
 			slog.Warn("cleanup failed", "error", err)
 		}
 		select {

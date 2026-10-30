@@ -25,6 +25,8 @@ type apiError struct {
 	message string
 }
 
+const requestTimeout = 75 * time.Second
+
 func (e apiError) Error() string { return e.message }
 func bad(s string) error         { return apiError{400, s} }
 func forbidden() error           { return apiError{403, "Нет доступа к этой книге"} }
@@ -46,6 +48,9 @@ func body(r *http.Request, v any) error {
 }
 func endpoint(fn func(http.ResponseWriter, *http.Request) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		defer cancel()
+		r = r.WithContext(ctx)
 		if err := fn(w, r); err != nil {
 			status, message := 500, "Ошибка сервера. Изменения на устройстве сохранены"
 			var e apiError

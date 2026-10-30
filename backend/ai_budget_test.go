@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -42,6 +44,71 @@ func TestAIBudgetReservesAtomicallyAndSettlesKnownCosts(t *testing.T) {
 	}
 }
 
+func TestCanceledAIRequestReleasesProviderTransactionAndSlot(t *testing.T) {
+	a := integrationApp(t)
+	a.openrouter = "mock"
+	entered, providerStopped := make(chan struct{}), make(chan struct{})
+	abortProvider := make(chan struct{})
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		close(entered)
+		select {
+		case <-r.Context().Done():
+			close(providerStopped)
+		case <-abortProvider:
+		}
+	}))
+	defer provider.Close()
+	defer close(abortProvider)
+	t.Setenv("OPENROUTER_URL", provider.URL)
+	server := httptest.NewServer(a.routes())
+	defer server.Close()
+	client, _, _ := registerClient(t, server.URL, "Canceled AI")
+	book := newID()
+	call(t, client, "POST", server.URL+"/api/books", map[string]string{"id": book, "name": "Cancel AI"}, 200)
+	input := AssistantInput{ID: newID(), Text: "Hello", Date: "2026-10-30", AccountID: initialState().Accounts[0].ID}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, "POST", server.URL+"/api/books/"+book+"/assistant", bytes.NewReader(jsonBytes(input)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if response, err := client.Do(request); err == nil {
+			response.Body.Close()
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("provider not reached")
+	}
+	cancel()
+	<-done
+	select {
+	case <-providerStopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream request continued after cancellation")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		slots, err := a.redis.ZCard(context.Background(), "finance:ai-active").Result()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slots == 0 && a.db.Stat().AcquiredConns() == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("canceled AI retained its slot or transaction", slots, a.db.Stat())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestAISlotsAreBoundedAndReleased(t *testing.T) {
 	a := integrationApp(t)
 	ctx := context.Background()
@@ -65,6 +132,14 @@ func TestAISlotsAreBoundedAndReleased(t *testing.T) {
 		t.Fatal("slot not released", err)
 	}
 	third()
+	if err := a.redis.Do(ctx, "ZADD", "finance:ai-active", time.Now().UnixMilli()-1, "crashed-request").Err(); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := a.acquireAISlot(ctx)
+	if err != nil {
+		t.Fatal("expired lease from a crashed process was not reclaimed", err)
+	}
+	recovered()
 }
 
 func TestAIReplaySkipsQuotaAndConcurrentDuplicateNeverCallsProvider(t *testing.T) {

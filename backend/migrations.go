@@ -25,7 +25,7 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, source fs.FS) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(context.Background())
+	defer tx.Rollback(ctx)
 	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(81499001)`); err != nil {
 		return err
 	}

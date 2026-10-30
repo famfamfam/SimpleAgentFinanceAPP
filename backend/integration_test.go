@@ -19,7 +19,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/redis/go-redis/v9"
 )
 
 const testRegistrationPassword = "integration-registration-password"
@@ -52,14 +51,14 @@ func integrationApp(t *testing.T) *App {
 	if err = migrate(ctx, pool, migrationFiles); err != nil {
 		t.Fatal(err)
 	}
-	options, err := redis.ParseURL(env("TEST_REDIS_URL", "redis://localhost:16379/15"))
+	cache, err := newRedisClient(env("TEST_REDIS_URL", "redis://localhost:16379/15"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if options.DB != 15 {
+	if cache.Options().DB != 15 {
+		cache.Close()
 		t.Fatal("integration Redis must use isolated database 15")
 	}
-	cache := redis.NewClient(options)
 	if err = cache.Ping(ctx).Err(); err != nil {
 		t.Fatal(err)
 	}
