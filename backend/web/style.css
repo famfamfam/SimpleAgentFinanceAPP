@@ -575,24 +575,23 @@ h3 {
   margin: 12px 0 2px;
 }
 .app-icon { border-radius: 25%; flex-shrink: 0; }
-.entry-assistant {
-  width: 100%;
+.amount-entry { position: relative; }
+.amount-entry:has(.amount-assistant) .amount-input { padding-right: 64px; }
+.amount-assistant {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 44px;
+  height: 44px;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  min-height: 56px;
-  margin-top: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--green);
+  padding: 10px;
   border-radius: 12px;
-  font-size: 14px;
-  text-align: left;
-  color: var(--green);
+  color: var(--accent);
   background: var(--soft);
 }
-.entry-assistant span { display: grid; gap: 3px; font-weight: 600; }
-.entry-assistant small { color: var(--muted); font-size: 12px; font-weight: 400; }
 .draft-banner, .update-banner {
   display: flex;
   align-items: center;

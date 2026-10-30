@@ -812,7 +812,14 @@ test("grouped category icons filter by section and persist a new icon", async ({
 test("quick assistant keeps the manual draft across return and restart without sending it", async ({ page }) => {
   await ready(page);
   await page.getByRole("button", { name: "Добавить", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Добавить через помощника", exact: true })).toContainText("Текст, голос или чек");
+  const helper = page.getByRole("button", { name: "Добавить через помощника", exact: true });
+  const bounds = await helper.boundingBox(), amount = await page.getByLabel("Сумма", { exact: true }).boundingBox();
+  expect(bounds.width).toBeGreaterThanOrEqual(44);
+  expect(bounds.x).toBeGreaterThanOrEqual(amount.x);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(amount.x + amount.width);
+  expect(bounds.y).toBeGreaterThanOrEqual(amount.y);
+  expect(bounds.y + bounds.height).toBeLessThanOrEqual(amount.y + amount.height);
+  await expect(helper).toHaveText("");
   await page.getByRole("button", { name: "Добавить через помощника", exact: true }).click();
   await expect(page.locator("#ai-text")).toHaveValue("");
   await page.getByRole("button", { name: "Назад к операции", exact: true }).click();
