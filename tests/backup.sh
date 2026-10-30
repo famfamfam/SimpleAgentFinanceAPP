@@ -1,0 +1,113 @@
+#!/bin/sh
+# Run in a disposable Linux container without host mounts or network; see DEVELOPMENT.md.
+set -eu
+test -f /.dockerenv && test "$(id -u)" = 0 || { echo 'Use a disposable root Docker container' >&2; exit 1; }
+source=$(cd "$(dirname "$0")/.." && pwd)
+fixture=$(mktemp -d)
+user="finance-backup-test-$$"
+export FIXTURE="$fixture" FIXTURE_USER="$user"
+trap 'rm -rf -- "$fixture" "/home/$user" "/usr/local/hestia/data/users/$user"' EXIT
+mkdir -p "$fixture/repo/scripts" "$fixture/repo/deploy" "$fixture/bin" "/home/$user" "/usr/local/hestia/data/users/$user"
+cp "$source/scripts/backup.sh" "$source/scripts/update.sh" "$source/scripts/publish-hestia-backup.sh" "$fixture/repo/scripts/"
+cp "$source/deploy/RESTORE.md" "$fixture/repo/deploy/"
+cat > "$fixture/bin/getent" <<'EOF'
+#!/bin/sh
+printf '%s:x:1000:1000::/home/%s:/bin/sh\n' "$FIXTURE_USER" "$FIXTURE_USER"
+EOF
+cat > "$fixture/bin/docker" <<'EOF'
+#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "$FIXTURE/calls"
+case "$*" in
+  'compose ps -q api') test -f "$FIXTURE/no-api" || printf 'fixture-api\n' ;;
+  'inspect --format {{.Image}} fixture-api') printf 'fixture-old-image\n' ;;
+  inspect*) cat "$FIXTURE/runtime" ;;
+  'compose exec -T db pg_dump '*)
+    target=''
+    previous=''
+    for arg do
+      if test "$previous" = -f; then target=$arg; fi
+      previous=$arg
+    done
+    if test -n "$target"; then printf 'fixture dump\n' > "$target"; else printf 'fixture dump\n'; fi ;;
+  'compose exec -T db pg_restore --list') cat > /dev/null ;;
+  'compose cp '*) cp "${3#db:}" "$4" ;;
+  'compose exec -T db rm '*) rm -- "$6" ;;
+  'compose run --rm --no-deps api migrate') test ! -f "$FIXTURE/fail-migration" ;;
+esac
+EOF
+chmod +x "$fixture/bin/"*
+export PATH="$fixture/bin:$PATH"
+cd "$fixture/repo"
+printf '/backups/\n.env\n.env.next\n' > .gitignore
+git init -q -b main
+git add .
+git -c user.name=Test -c user.email=test@example.invalid commit -qm fixture
+first=$(git rev-parse HEAD)
+printf '%s\n' "$first" > "$fixture/runtime"
+printf 'APP_SECRET=fixture-only\nAPP_IMAGE=old\nAPP_VERSION=old\n' > .env
+printf "USER='.finance-backup/.incoming'\n" > "/usr/local/hestia/data/users/$user/backup-excludes.conf"
+expect_failure() {
+  if "$@" > "$fixture/stdout" 2> "$fixture/stderr"; then echo 'Expected failure' >&2; exit 1; fi
+}
+
+# The same lock stops either operation before it touches Docker.
+mkdir -p backups/.maintenance-lock
+: > "$fixture/calls"
+expect_failure sh scripts/backup.sh
+expect_failure sh scripts/update.sh
+test ! -s "$fixture/calls"
+rmdir backups/.maintenance-lock
+
+# First deployment starts dependencies and persists a real, recoverable revision.
+touch "$fixture/no-api"
+sh scripts/update.sh > /dev/null
+grep -q '^compose up -d --wait db redis$' "$fixture/calls"
+grep -q "^APP_VERSION=$(git rev-parse --short HEAD)$" .env
+test ! -d backups/.maintenance-lock
+rm "$fixture/no-api"
+printf 'uncommitted\n' > dirty.txt
+expect_failure sh scripts/update.sh
+test ! -d backups/.maintenance-lock
+rm dirty.txt
+sh scripts/backup.sh > /dev/null
+snapshot=$(find backups -name 'finance-*.partial' -prune -o -type d -name 'finance-????????T??????Z-*' -print)
+test "$(cat "$snapshot/runtime-revision")" = "$first"
+(cd "$snapshot" && sha256sum -c SHA256SUMS > /dev/null)
+
+# Publication uses the revision saved with the dump, even after API/source updates.
+printf 'next source\n' > next.txt
+git add next.txt
+git -c user.name=Test -c user.email=test@example.invalid commit -qm next
+git rev-parse HEAD > "$fixture/runtime"
+sh scripts/publish-hestia-backup.sh "$user" > /dev/null
+published="/home/$user/.finance-backup/finance-latest.tar"
+test "$(tar -xOf "$published" runtime-revision)" = "$first"
+test "$(stat -c %a "$published")" = 600
+test "$(stat -c %a "/home/$user/.finance-backup")" = 700
+mkdir "$fixture/restored"
+tar -xf "$published" -C "$fixture/restored"
+(cd "$fixture/restored" && sha256sum -c SHA256SUMS > /dev/null)
+git clone -q "$fixture/restored/project.bundle" "$fixture/recovered"
+git -C "$fixture/recovered" cat-file -e "$first^{commit}"
+before=$(sha256sum "$published")
+
+# Bad image metadata, migration errors and corrupt dumps leave the prior copy intact.
+for label in dev "${first}-dirty"; do
+  printf '%s\n' "$label" > "$fixture/runtime"
+  expect_failure sh scripts/backup.sh
+  test ! -d backups/.maintenance-lock
+done
+touch "$fixture/fail-migration"
+environment=$(sha256sum .env)
+expect_failure sh scripts/update.sh
+test "$environment" = "$(sha256sum .env)"
+test ! -d backups/.maintenance-lock
+printf 'corrupt\n' >> "$snapshot/database.dump"
+expect_failure sh scripts/publish-hestia-backup.sh "$user"
+test "$before" = "$(sha256sum "$published")"
+test ! -d backups/.hestia-publish-lock
+printf "USER='*'\n" > "/usr/local/hestia/data/users/$user/backup-excludes.conf"
+expect_failure sh scripts/publish-hestia-backup.sh "$user"
+test "$before" = "$(sha256sum "$published")"
+printf 'Backup checks passed: shared lock, first deployment, snapshot revision, bundle recovery, failure preservation.\n'

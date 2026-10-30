@@ -29,12 +29,10 @@ work=$(mktemp -d "$(pwd)/backups/.hestia-publish.XXXXXX")
 snapshot=$(find backups -mindepth 1 -maxdepth 1 -type d -name 'finance-????????T??????Z-*' ! -name '*.partial' | sort | tail -n 1)
 test -n "$snapshot" || { echo 'Run scripts/backup.sh first' >&2; exit 1; }
 (cd "$snapshot" && sha256sum -c SHA256SUMS > /dev/null)
-cp "$snapshot/database.dump" "$snapshot/environment" "$snapshot/revision" "$work/"
+test -s "$snapshot/runtime-revision" || { echo 'Snapshot has no runtime revision; run scripts/backup.sh again' >&2; exit 1; }
+cp "$snapshot/database.dump" "$snapshot/environment" "$snapshot/revision" "$snapshot/runtime-revision" "$work/"
 git bundle create "$work/project.bundle" --all
-container=$(docker compose ps -q api)
-test -n "$container" || { echo 'Finance API must be running' >&2; exit 1; }
-runtime=$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$container")
-git rev-parse --verify "${runtime}^{commit}" > "$work/runtime-revision"
+git cat-file -e "$(cat "$work/runtime-revision")^{commit}"
 cp deploy/RESTORE.md "$work/RESTORE.md"
 (cd "$work" && sha256sum database.dump environment revision project.bundle runtime-revision RESTORE.md > SHA256SUMS)
 tar -C "$work" -cf "$work/payload.tar" database.dump environment revision project.bundle runtime-revision RESTORE.md SHA256SUMS

@@ -2,15 +2,15 @@
 set -eu
 umask 077
 cd "$(dirname "$0")/.."
-test -f .env || { echo 'Create .env and start the app first' >&2; exit 1; }
+test -f .env || { echo 'Create .env before deploying' >&2; exit 1; }
 mkdir -p backups
-mkdir backups/.update-lock || { echo 'Another update is running; check backups/.update-lock' >&2; exit 1; }
-trap 'rmdir backups/.update-lock' EXIT
+mkdir backups/.maintenance-lock || { echo 'An update or backup is running; check backups/.maintenance-lock' >&2; exit 1; }
+trap 'rmdir backups/.maintenance-lock' EXIT
+test -z "$(git status --porcelain)" || { echo 'Commit or remove uncommitted files before deploying' >&2; exit 1; }
 container=$(docker compose ps -q api)
-test -n "$container" || { echo 'Start the existing app before updating' >&2; exit 1; }
-previous=$(docker inspect --format '{{.Image}}' "$container")
+previous=not-started
+if test -n "$container"; then previous=$(docker inspect --format '{{.Image}}' "$container"); fi
 revision=$(git rev-parse --short HEAD)
-if test -n "$(git status --porcelain)"; then revision="${revision}-dirty"; fi
 stamp=$(date -u +%Y%m%d-%H%M%S)
 export APP_VERSION="$revision"
 export APP_IMAGE="financeapp:${revision}-${stamp}"
@@ -21,6 +21,7 @@ if test -n "${PREBUILT_IMAGE:-}"; then
 else
     docker compose build api
 fi
+if test -z "$container"; then docker compose up -d --wait db redis; fi
 backup="backups/finance-${stamp}.dump"
 docker compose exec -T db pg_dump -U finance -d finance -Fc -f "/tmp/finance-${stamp}.dump"
 docker compose exec -T db pg_restore --list "/tmp/finance-${stamp}.dump" > /dev/null

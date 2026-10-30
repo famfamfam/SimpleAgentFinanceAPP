@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 if (-not (Test-Path -LiteralPath '.env')) { throw 'Run Start-Local.ps1 first' }
 New-Item -ItemType Directory -Path 'backups' -Force | Out-Null
-$taskLock = Join-Path (Get-Location) 'backups/.update-lock'
+$taskLock = Join-Path (Get-Location) 'backups/.maintenance-lock'
 New-Item -ItemType Directory -Path $taskLock -ErrorAction Stop | Out-Null
 function Invoke-Compose {
     & docker compose @args

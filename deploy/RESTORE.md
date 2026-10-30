@@ -1,20 +1,24 @@
-# Восстановление Finance из бэкапа Hestia
+# Восстановление из бэкапа Hestia
 
 В архиве пользователя Hestia раздел User Directories содержит `.finance-backup`.
 Внутри — `finance-latest.tar`: дамп PostgreSQL, серверный `.env`, Git-bundle,
 ревизии исходников и работающего приложения, контрольные суммы и эта инструкция.
-Файл содержит пароли и данные книг. Держите его вне веб-каталогов.
+Пакет содержит пароли и данные книг. Держите его вне веб-каталогов.
 
 ## Проверка пакета
 
-Восстановите только каталог `.finance-backup` через Hestia или извлеките его
-из скачанного архива. Не восстанавливайте всего пользователя поверх работающего
-сервера ради одного приложения: у него могут быть другие сайты.
+Восстановите только `.finance-backup` через Hestia или извлеките его из архива.
+Не восстанавливайте всего пользователя поверх работающего сервера ради одного
+приложения: у него могут быть другие сайты.
+
+Команды ниже выполняются от root в одной shell-сессии. Замените `financeuser`
+именем пользователя, из чьего архива получен пакет.
 
 ```sh
 umask 077
+hestia_user=financeuser
 work=$(mktemp -d)
-tar -xf /home/zhozho/.finance-backup/finance-latest.tar -C "$work"
+tar -xf "/home/$hestia_user/.finance-backup/finance-latest.tar" -C "$work"
 cd "$work"
 sha256sum -c SHA256SUMS
 ```
@@ -24,12 +28,12 @@ sha256sum -c SHA256SUMS
 
 ## Восстановление на новом сервере
 
-Команды ниже рассчитаны на новый каталог `/opt/finance` и пустую БД.
-Если приложение уже работает, сначала сохраните его отдельный бэкап.
-Эти команды не объединяют книги и не подходят для импорта в существующую БД.
+Нужны Git, Docker и Compose. Команды рассчитаны на новый `/opt/finance` и пустую БД.
+Если приложение уже работает, сначала сохраните его отдельную копию. Этот сценарий
+не объединяет книги и не подходит для импорта в существующую БД.
 
-Нужны Git, Docker и Compose. Проверьте, что имена проекта `finance` и порт из `.env`
-не заняты другим приложением.
+Проверьте, что имя проекта `finance`, сети, тома и порт из `.env` не заняты другой
+установкой. При необходимости поправьте `.env` до запуска контейнеров.
 
 ```sh
 git clone "$work/project.bundle" /opt/finance
@@ -44,38 +48,38 @@ docker compose up -d --no-build --wait api
 docker compose exec -T api /finance healthcheck
 ```
 
-Работающий образ собран из записанной в пакете ревизии. Не запускайте API до
-восстановления дампа: иначе он сам создаст таблицы в пустой БД.
-Redis запускается пустым: история и пользователи хранятся в PostgreSQL,
+Образ собирается из ревизии, записанной вместе с дампом. Не запускайте API до
+восстановления БД: иначе он создаст таблицы в пустой базе.
+Redis запускается пустым: пользователи и история хранятся в PostgreSQL,
 а счетчики попыток и расходов AI сбросятся.
 
 ## Домен и новые бэкапы
 
-Восстановите домен через Hestia. Если шаблона `finance-18080` нет, установите его
-из `deploy/hestia/finance.tpl` и `.stpl`, заменив `__FINANCE_PORT__` портом из `.env`.
-Назначьте шаблон только домену приложения, проверьте `nginx -t`, затем выполните reload.
-Подробности есть в README, раздел «Размещение за Hestia/nginx».
+Восстановите домен через Hestia. Если шаблона приложения нет, установите отдельный
+шаблон из `deploy/hestia/finance.tpl` и `.stpl`, заменив `__FINANCE_PORT__` портом
+из `.env`. Назначьте его только этому домену, проверьте `nginx -t`, выполните reload.
+Подробности — в [DEPLOYMENT.md](../DEPLOYMENT.md).
 
-Ревизия `revision` может быть новее `runtime-revision`: она содержит скрипты бэкапа
-и документацию, не требующие пересборки приложения. Чтобы вернуть и эти файлы:
-
-До запуска службы добавьте в исключения User Directories пользователя Hestia
-только `.finance-backup/.incoming`. Это временный файл до атомарной замены готового
-пакета. Сам каталог `.finance-backup` и все User Directories исключать нельзя.
-Сохраните остальные правила; путь добавляется через панель или
-`v-update-user-backup-exclusions`.
+`revision` может быть новее `runtime-revision`: скрипты бэкапа и документацию можно
+обновлять без пересборки API. Верните эти файлы перед установкой службы.
+В исключения User Directories пользователя Hestia добавьте только
+`.finance-backup/.incoming`, сохранив остальные правила. Сам `.finance-backup`
+и весь раздел User Directories исключать нельзя.
 
 ```sh
 git checkout --detach "$(cat "$work/revision")"
-install -d -m 700 /home/zhozho/.finance-backup
+install -d -m 700 /opt/finance/backups
+install -d -m 700 "/home/$hestia_user/.finance-backup"
 install -d -m 755 /etc/systemd/system/finance-backup.service.d
 install -m 644 deploy/finance-backup.service deploy/finance-backup.timer /etc/systemd/system/
-install -m 644 deploy/finance-backup-hestia.conf /etc/systemd/system/finance-backup.service.d/hestia.conf
+sed "s/__HESTIA_USER__/$hestia_user/g" deploy/finance-backup-hestia.conf > /etc/systemd/system/finance-backup.service.d/hestia.conf
+chmod 644 /etc/systemd/system/finance-backup.service.d/hestia.conf
 systemctl daemon-reload
 systemctl enable --now finance-backup.timer
 systemctl start finance-backup.service
 ```
 
-Для другого пользователя Hestia замените `zhozho` в drop-in и пути каталога.
-Проверьте вход по личному ключу, книги и состав следующего архива Hestia.
-До окончания проверки исходный архив не удаляйте.
+Для `/opt/finance/backups` нужен отдельный шаг: каталог отсутствует в Git,
+а systemd проверяет `ReadWritePaths` до запуска скрипта.
+Проверьте вход по личному ключу, книги, внешний HTTPS-адрес и состав следующего
+архива Hestia. До окончания проверки исходный архив не удаляйте.
