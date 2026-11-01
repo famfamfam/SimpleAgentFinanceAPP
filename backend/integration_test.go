@@ -352,6 +352,7 @@ func TestIntegrationConcurrentImportIsConfirmedOnce(t *testing.T) {
 	if err != nil || len(proposal.Duplicates) != 1 {
 		t.Fatal("preview", err)
 	}
+	proposal.Revision = &snapshot.Revision
 	if _, err = a.db.Exec(ctx, `INSERT INTO imports(id,book_id,user_id,file_hash,proposal) VALUES($1,$2,$3,'fixture',$4)`, proposal.ID, book, user, jsonBytes(proposal)); err != nil {
 		t.Fatal(err)
 	}

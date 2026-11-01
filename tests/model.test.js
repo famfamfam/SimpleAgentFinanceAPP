@@ -27,6 +27,13 @@ test("money stays exact in minor units", () => {
     assert.throws(() => cents(s));
   assert.equal(decimal(cents("123.4")), "123.40");
 });
+
+test("duplicate identity compares money by value", () => {
+  const entry = { kind: "expense", amount: "100", date: "2026-10-29" };
+  for (const amount of ["100.0", "100.00"])
+    assert.equal(entrySignature(entry), entrySignature({ ...entry, amount }));
+  assert.notEqual(entrySignature(entry), entrySignature({ ...entry, amount: "100.01" }));
+});
 test("transfer affects balances but not income or expense", () => {
   const s = initialState();
   s.accounts.push({ id: "second", opening: "10.00" });

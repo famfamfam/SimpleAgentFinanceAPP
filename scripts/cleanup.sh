@@ -28,3 +28,19 @@ for image in $images; do
         docker image rm "$image"
     fi
 done
+
+# Keep five deployment dumps with matching update records; leave manual backups alone.
+find backups -maxdepth 1 -type f -name 'finance-????????-??????.dump' |
+    LC_ALL=C sort -r | {
+    kept=0
+    while IFS= read -r dump; do
+        printf '%s\n' "$dump" | grep -Eq '^backups/finance-[0-9]{8}-[0-9]{6}\.dump$' || continue
+        stamp=${dump#backups/finance-}
+        stamp=${stamp%.dump}
+        record="backups/update-${stamp}.txt"
+        test -f "$record" && test ! -L "$record" || continue
+        grep -Fxq "backup=$dump" "$record" || continue
+        kept=$((kept + 1))
+        if test "$kept" -gt 5; then rm -- "$dump" "$record"; fi
+    done
+}

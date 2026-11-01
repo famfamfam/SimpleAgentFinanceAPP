@@ -151,6 +151,27 @@ func TestDuplicateRowsAreNotRemoved(t *testing.T) {
 		t.Fatal("legitimate duplicates lost", p, err)
 	}
 }
+
+func TestXLSXDuplicateAmountsUseMinorUnits(t *testing.T) {
+	for _, amount := range []string{"100", "100.0", "100.00"} {
+		t.Run(amount, func(t *testing.T) {
+			state := initialState()
+			entry := sampleEntry(state)
+			entry.Amount = amount
+			if _, err := state.apply(Command{ID: newID(), Entity: "entry", Data: jsonBytes(entry)}, "user", 2); err != nil {
+				t.Fatal(err)
+			}
+			file, err := writeXLSX(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			proposal, err := parseXLSX(file, state)
+			if err != nil || len(proposal.Duplicates) != 1 {
+				t.Fatal("existing amount was not recognized", amount, proposal.Duplicates, err)
+			}
+		})
+	}
+}
 func TestDerivedID(t *testing.T) {
 	seed := newID()
 	a, b := derivedID(seed, 0), derivedID(seed, 1)

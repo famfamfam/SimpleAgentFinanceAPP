@@ -1174,10 +1174,15 @@ async function fileRequest(path, options) {
 async function exportFile() {
   const local = await db.load();
   toast("Готовим XLSX…");
+  const state = new Blob([fileJSON(local.state)], { type: "application/json" });
+  const compressed = state.size > (1 << 20) && typeof CompressionStream !== "undefined";
+  const body = compressed
+    ? await new Response(state.stream().pipeThrough(new CompressionStream("gzip"))).blob()
+    : state;
   const response = await fileRequest("/api/local-files/export", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: fileJSON(local.state),
+    headers: { "Content-Type": "application/json", ...(compressed ? { "Content-Encoding": "gzip" } : {}) },
+    body,
   });
   download(await response.blob(), "finance-" + today() + ".xlsx");
 }
@@ -1888,38 +1893,31 @@ document.addEventListener("click", (event) => {
         case "download-archive": {
           const archive = await db.meta(target.dataset.id);
           download(
-            new Blob(
-              [
-                JSON.stringify({
-                  format: "finance-backup-v2",
-                  base: archive.base,
-                  outbox: archive.pending,
-                  meta: [{ id: "settings", value: archive.settings }],
-                }),
-              ],
-              { type: "application/json" },
-            ),
+            db.backupFile({
+              format: "finance-backup-v2",
+              origin: location.origin,
+              base: archive.base,
+              outbox: archive.pending,
+              meta: [{ id: "settings", value: archive.settings }],
+            }),
             "finance-archive.json",
           );
           break;
         }
         case "backup":
           download(
-            new Blob([JSON.stringify(await db.backup())], {
-              type: "application/json",
-            }),
+            db.backupFile(await db.backup()),
             "finance-backup-" + today() + ".json",
           );
           break;
         case "restore":
           chooseFile(".json", async (file) => {
-            if (file.size > 30 << 20) throw Error("Копия слишком большая");
             if (
               confirm(
                 "Заменить локальные данные резервной копией? Сначала скачайте текущую копию.",
               )
             ) {
-              await db.restore(JSON.parse(await file.text()));
+              await db.restore(await db.readBackup(file));
               await refresh();
               toast("Локальная копия восстановлена");
             }

@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/xuri/excelize/v2"
 )
 
@@ -19,6 +22,7 @@ var expenseHeaders = []string{"Дата и время", "Категория", "�
 var transferHeaders = []string{"Дата и время", "Исходящий счет", "Входящий счет", "Сумма в исходящей валюте счета", "Валюта исходящего счета", "Сумма во входящей валюте счета", "Валюта входящего счета", "Комментарий"}
 
 type ImportProposal struct {
+	Revision      *int64    `json:"revision,omitempty"`
 	FileHash      string    `json:"fileHash,omitempty"`
 	ID            string    `json:"id"`
 	Commands      []Command `json:"commands"`
@@ -69,6 +73,9 @@ func importDate(s string, date1904 bool) (string, string, error) {
 	return "", "", fmt.Errorf("неверная дата")
 }
 func entrySignature(e Entry) string {
+	if amount, err := money(e.Amount); err == nil {
+		e.Amount = moneyString(amount)
+	}
 	return strings.Join([]string{e.Kind, e.Amount, e.AccountID, e.ToAccountID, e.CategoryID, e.Date, e.Time, e.Note, e.Tags}, "\x00")
 }
 func parseXLSX(data []byte, state State) (ImportProposal, error) {
@@ -265,18 +272,33 @@ func (a *App) importPreview(w http.ResponseWriter, r *http.Request) error {
 		if err = json.Unmarshal(existing, &p); err != nil {
 			return err
 		}
-		p.Applied = applied
-		respond(w, p)
-		return nil
+		if applied || (p.Revision != nil && *p.Revision == s.Revision) {
+			p.Applied = applied
+			respond(w, p)
+			return nil
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
 	}
 	p, err := parseXLSX(data, s.State)
 	if err != nil {
 		return err
 	}
-	_, err = a.db.Exec(r.Context(), `INSERT INTO imports(id,book_id,user_id,file_hash,proposal) VALUES($1,$2,$3,$4,$5)`, p.ID, book, u.ID, fingerprint, jsonBytes(p))
+	p.Revision = &s.Revision
+	err = a.db.QueryRow(r.Context(), `INSERT INTO imports(id,book_id,user_id,file_hash,proposal) VALUES($1,$2,$3,$4,$5)
+ON CONFLICT(book_id,file_hash) DO UPDATE SET id=EXCLUDED.id,user_id=EXCLUDED.user_id,proposal=EXCLUDED.proposal,created_at=now()
+WHERE NOT imports.applied RETURNING proposal,applied`, p.ID, book, u.ID, fingerprint, jsonBytes(p)).Scan(&existing, &applied)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// A concurrent confirmation won the row lock; preserve its completed import.
+		err = a.db.QueryRow(r.Context(), `SELECT proposal,applied FROM imports WHERE book_id=$1 AND file_hash=$2`, book, fingerprint).Scan(&existing, &applied)
+	}
 	if err != nil {
 		return err
 	}
+	if err = json.Unmarshal(existing, &p); err != nil {
+		return err
+	}
+	p.Applied = applied
 	respond(w, p)
 	return nil
 }
@@ -315,6 +337,13 @@ func (a *App) importApply(w http.ResponseWriter, r *http.Request) error {
 	}
 	if len(p.Errors) > 0 {
 		return bad("Сначала исправьте ошибки файла")
+	}
+	var revision int64
+	if err = tx.QueryRow(r.Context(), `SELECT revision FROM books WHERE id=$1 FOR UPDATE`, book).Scan(&revision); err != nil {
+		return err
+	}
+	if p.Revision == nil || *p.Revision != revision {
+		return apiError{409, "Учет изменился после предпросмотра. Откройте файл заново"}
 	}
 	commands := []Command{}
 	for _, c := range p.Commands {
@@ -519,7 +548,7 @@ func (a *App) localXLSX(w http.ResponseWriter, r *http.Request) error {
 		respond(w, proposal)
 		return nil
 	}
-	if err := body(r, &state); err != nil {
+	if err := localExportState(r, &state); err != nil {
 		return err
 	}
 	if err := validateLocalState(state); err != nil {
@@ -533,6 +562,32 @@ func (a *App) localXLSX(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("Content-Disposition", `attachment; filename="finance.xlsx"`)
 	_, err = w.Write(data)
 	return err
+}
+
+const maxLocalExportBytes = 64 << 20
+
+func localExportState(r *http.Request, state *State) error {
+	switch r.Header.Get("Content-Encoding") {
+	case "", "identity":
+		return body(r, state)
+	case "gzip":
+		reader, err := gzip.NewReader(r.Body)
+		if err != nil {
+			return bad("Не удалось прочитать сжатые данные книги")
+		}
+		defer reader.Close()
+		data, err := io.ReadAll(io.LimitReader(reader, maxLocalExportBytes+1))
+		if err != nil {
+			return bad("Не удалось прочитать сжатые данные книги")
+		}
+		if len(data) > maxLocalExportBytes {
+			return apiError{413, "Книга для XLSX должна быть не больше 64 MiB. Сохраните локальную копию JSON"}
+		}
+		r.Body = io.NopCloser(bytes.NewReader(data))
+		return body(r, state)
+	default:
+		return apiError{415, "Неподдерживаемое сжатие книги"}
+	}
 }
 
 func validateLocalState(state State) error {

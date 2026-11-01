@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -64,5 +66,90 @@ func TestAnonymousXLSXConversionIsStateless(t *testing.T) {
 	var rows int
 	if err = app.db.QueryRow(context.Background(), "SELECT (SELECT count(*) FROM users)+(SELECT count(*) FROM books)+(SELECT count(*) FROM imports)").Scan(&rows); err != nil || rows != 0 {
 		t.Fatal("conversion persisted personal data", rows, err)
+	}
+}
+
+func TestLocalExportDecompressionIsBounded(t *testing.T) {
+	for _, test := range []struct {
+		name, encoding string
+		data           []byte
+	}{
+		{"gzip", "gzip", nil},
+		{"plain", "", nil},
+		{"invalid gzip", "gzip", []byte("broken")},
+		{"truncated gzip", "gzip", []byte{0x1f, 0x8b}},
+		{"unsupported", "br", []byte("broken")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			data := test.data
+			if data == nil {
+				data = jsonBytes(initialState())
+				if test.encoding == "gzip" {
+					var compressed bytes.Buffer
+					writer := gzip.NewWriter(&compressed)
+					writer.Write(data)
+					writer.Close()
+					data = compressed.Bytes()
+				}
+			}
+			request := httptest.NewRequest("POST", "/api/local-files/export", bytes.NewReader(data))
+			request.Header.Set("Content-Encoding", test.encoding)
+			var state State
+			err := localExportState(request, &state)
+			valid := test.name == "plain" || test.name == "gzip"
+			if (err == nil) != valid {
+				t.Fatal("unexpected decode result", err)
+			}
+		})
+	}
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	block := strings.Repeat("a", 1<<20)
+	for range 65 {
+		io.WriteString(writer, block)
+	}
+	writer.Close()
+	request := httptest.NewRequest("POST", "/api/local-files/export", &compressed)
+	request.Header.Set("Content-Encoding", "gzip")
+	var state State
+	err := localExportState(request, &state)
+	if response, ok := err.(apiError); !ok || response.status != 413 {
+		t.Fatal("uncompressed size was not limited", err)
+	}
+}
+
+func TestLargeLocalBookExportsThroughGzip(t *testing.T) {
+	a := integrationApp(t)
+	server := httptest.NewServer(a.routes())
+	defer server.Close()
+	state := initialState()
+	for range 3000 {
+		entry := sampleEntry(state)
+		entry.Note = strings.Repeat("x", 4096)
+		state.Entries = append(state.Entries, entry)
+	}
+	plain := jsonBytes(state)
+	if len(plain) <= 12<<20 {
+		t.Fatal("fixture does not cross HTTP body limit", len(plain))
+	}
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	writer.Write(plain)
+	writer.Close()
+	request, _ := http.NewRequest("POST", server.URL+"/api/local-files/export", &compressed)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Content-Encoding", "gzip")
+	response, err := testClient().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	file, err := io.ReadAll(response.Body)
+	if response.StatusCode != 200 || err != nil {
+		t.Fatal("compressed export failed", response.StatusCode, err)
+	}
+	proposal, err := parseXLSX(file, initialState())
+	if err != nil || len(proposal.Errors) != 0 || len(proposal.Entries) != len(state.Entries) || proposal.Entries[0].Note != state.Entries[0].Note {
+		t.Fatal("large book did not round trip", len(proposal.Entries), proposal.Errors, err)
 	}
 }

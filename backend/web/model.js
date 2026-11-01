@@ -171,6 +171,6 @@ export function entrySignature(entry) {
     "note",
     "tags",
   ]
-    .map((key) => entry[key] || "")
+    .map((key) => key === "amount" ? decimal(cents(entry.amount)) : entry[key] || "")
     .join("\0");
 }

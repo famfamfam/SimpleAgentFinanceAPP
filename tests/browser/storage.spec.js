@@ -1,4 +1,6 @@
 import { test, expect } from "@playwright/test";
+import { readFile, stat } from "node:fs/promises";
+test.use({ serviceWorkers: "block" });
 test("assistant draft survives background refresh and reopening", async ({
   page,
 }) => {
@@ -220,4 +222,93 @@ test("concurrent confirmations of the same local file commit only one import", a
     };
   });
   expect(result).toEqual({ entries: 1, alreadyApplied: 1, marker: true });
+});
+
+test("a downloaded JSON backup above 30 MiB restores through the UI", async ({ page }) => {
+  test.setTimeout(90000);
+  await page.goto("/");
+  await page.waitForFunction(() => window.__financeReady);
+  await page.evaluate(async () => {
+    const db = await import("/db.js"), backup = await db.backup();
+    const state = backup.base[0].data;
+    state.entries = Array.from({ length: 8000 }, () => ({
+      id: crypto.randomUUID(), kind: "expense", amount: "1.00", date: "2026-10-29",
+      accountId: state.accounts[0].id, categoryId: state.categories[0].id,
+      note: "x".repeat(4096), tags: "", version: 1, deleted: false,
+    }));
+    await db.restore(backup);
+  });
+  await page.getByRole("link", { name: "Настройки", exact: true }).click();
+  const downloaded = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Скачать локальную резервную копию", exact: true }).click();
+  const file = await downloaded, path = await file.path();
+  expect((await stat(path)).size).toBeGreaterThan(30 * 1024 * 1024);
+  await page.evaluate(async () => {
+    const db = await import("/db.js"), backup = await db.backup();
+    backup.base[0].data.entries = [];
+    await db.restore(backup);
+  });
+  page.once("dialog", dialog => dialog.accept());
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Восстановить локальную копию", exact: true }).click();
+  await (await chooser).setFiles(path);
+  await expect(page.locator("#toast")).toHaveText("Локальная копия восстановлена", { timeout: 30000 });
+  const restored = await page.evaluate(async () => {
+    const local = await (await import("/db.js")).load();
+    return { entries: local.state.entries.length, note: local.state.entries.at(-1).note.length };
+  });
+  expect(restored).toEqual({ entries: 8000, note: 4096 });
+});
+
+test("large XLSX exports send the complete local book compressed", async ({ page, context }) => {
+  test.setTimeout(60000);
+  await page.goto("/");
+  await page.waitForFunction(() => window.__financeReady);
+  const catalogs = await page.evaluate(async () => {
+    const db = await import("/db.js"), backup = await db.backup(), state = backup.base[0].data;
+    state.entries = Array.from({ length: 3000 }, () => ({
+      id: crypto.randomUUID(), kind: "expense", amount: "1.00", date: "2026-10-29",
+      accountId: state.accounts[0].id, categoryId: state.categories[0].id,
+      note: "x".repeat(4096), tags: "", version: 1, deleted: false,
+    }));
+    await db.restore(backup);
+    return { accounts: state.accounts, categories: state.categories };
+  });
+  await page.getByRole("link", { name: "Настройки", exact: true }).click();
+  const request = page.waitForRequest("**/api/local-files/export");
+  const downloaded = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Выгрузить XLSX", exact: true }).click();
+  expect((await request).headers()["content-encoding"]).toBe("gzip");
+  const file = await downloaded;
+  const response = await context.request.post("/api/local-files/preview", {
+    multipart: {
+      state: JSON.stringify(catalogs),
+      file: { name: "large.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: await readFile(await file.path()) },
+    },
+  });
+  expect(response.ok()).toBeTruthy();
+  const imported = await response.json();
+  expect(imported.errors).toEqual([]);
+  expect(imported.entries.length).toBe(3000);
+  expect(imported.entries.at(-1).note.length).toBe(4096);
+});
+
+test("oversized and damaged JSON backups leave the current data intact", async ({ page }) => {
+  await page.goto("/");
+  await page.waitForFunction(() => window.__financeReady);
+  const result = await page.evaluate(async () => {
+    const db = await import("/db.js"), original = await db.backup();
+    let oversized = false, damaged = false;
+    try {
+      await db.readBackup({ size: 128 * 1024 * 1024 + 1, text: () => { throw Error("Must not read oversized input"); } });
+    } catch (error) { oversized = error.message === "Копия больше 128 MiB"; }
+    const invalid = structuredClone(original);
+    invalid.base[0].data.accounts[0].opening = "NaN";
+    try { db.backupFile(invalid); } catch { damaged = true; }
+    try { await db.restore(invalid); } catch {}
+    const after = await db.backup();
+    after.createdAt = original.createdAt;
+    return { oversized, damaged, unchanged: JSON.stringify(after) === JSON.stringify(original) };
+  });
+  expect(result).toEqual({ oversized: true, damaged: true, unchanged: true });
 });

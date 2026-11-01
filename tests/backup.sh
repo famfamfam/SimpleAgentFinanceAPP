@@ -158,6 +158,29 @@ grep '^image rm ' "$fixture/calls" > "$fixture/removed"
 printf 'image rm financeapp:old-a\nimage rm financeapp:old-b\n' > "$fixture/expected"
 cmp "$fixture/removed" "$fixture/expected"
 test ! -d backups/.maintenance-lock
+# Only deployment dumps with their own matching update record are rotated.
+for day in 01 02 03 04 05 06 07; do
+    dump="backups/finance-200001${day}-000000.dump"
+    printf 'fixture dump\n' > "$dump"
+    printf 'backup=%s\n' "$dump" > "backups/update-200001${day}-000000.txt"
+done
+printf 'manual copy\n' > backups/finance-19990101-000000.dump
+printf 'unrelated\n' > backups/update-19990101-000000.txt
+ln -s finance-19990101-000000.dump backups/finance-19990102-000000.dump
+printf 'backup=backups/finance-19990102-000000.dump\n' > backups/update-19990102-000000.txt
+sh scripts/cleanup.sh > /dev/null
+test ! -f backups/finance-20000101-000000.dump
+test ! -f backups/update-20000101-000000.txt
+test -f backups/finance-20000107-000000.dump
+test -f backups/finance-19990101-000000.dump
+test -L backups/finance-19990102-000000.dump
+count=0
+for dump in backups/finance-200001??-000000.dump; do
+    test ! -f "$dump" || count=$((count + 1))
+done
+# The current deployment dump also counts toward the five retained releases.
+test "$count" = 4
+
 printf '%s\n' "$current" > "$fixture/active-image"
 sh scripts/update.sh > /dev/null
 test "$(sed -n '2p' backups/retained-images)" = "$previous"

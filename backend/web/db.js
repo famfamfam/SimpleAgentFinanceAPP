@@ -410,7 +410,20 @@ export async function backup() {
     meta,
   };
 }
-export async function restore(backup) {
+
+const maxBackupBytes = 128 * 1024 * 1024;
+export function backupFile(backup) {
+  validateBackup(backup);
+  const file = new Blob([JSON.stringify(backup)], { type: "application/json" });
+  if (file.size > maxBackupBytes)
+    throw Error("Копия больше 128 MiB. Скачайте книги отдельно из локальных архивов");
+  return file;
+}
+export async function readBackup(file) {
+  if (file.size > maxBackupBytes) throw Error("Копия больше 128 MiB");
+  return JSON.parse(await file.text());
+}
+function validateBackup(backup) {
   if (
     !["finance-backup-v1", "finance-backup-v2"].includes(backup?.format) ||
     !Array.isArray(backup.base) ||
@@ -420,7 +433,7 @@ export async function restore(backup) {
   )
     throw Error("Это не резервная копия приложения");
   const rows = expandBase(backup.base);
-  if (rows.length > 51000 || backup.outbox.length > 10000)
+  if (rows.length > 51000 || backup.outbox.length > 100000)
     throw Error("Копия слишком велика");
   for (const items of [rows, backup.outbox, backup.meta])
     if (new Set(items.map(x => x?.id)).size !== items.length)
@@ -489,6 +502,10 @@ export async function restore(backup) {
         (!uuid(value.draft?.id) || typeof value.draft.note !== "string" || typeof value.draft.tags !== "string")))
       throw Error("Поврежденные настройки или запросы помощника");
   }
+  return rows;
+}
+export async function restore(backup) {
+  const rows = validateBackup(backup);
   await transaction(["base", "outbox", "meta"], (tx) => {
     for (const name of ["base", "outbox", "meta"]) tx.objectStore(name).clear();
     tx.objectStore("base").put({ id: "snapshot", data: stateFromRows(rows) });
