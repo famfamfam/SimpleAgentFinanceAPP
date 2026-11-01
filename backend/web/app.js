@@ -24,6 +24,7 @@ let current,
   me,
   view = location.hash.slice(1) || "overview",
   month = today().slice(0, 7),
+  allDates = false,
   account = "",
   kind = "",
   query = "",
@@ -95,7 +96,7 @@ function selectedEntries() {
     .filter(
       (e) =>
         !e.deleted &&
-        e.date.startsWith(month) &&
+        ((view === "entries" && allDates) || e.date.startsWith(month)) &&
         (!account || e.accountId === account || e.toAccountId === account) &&
         (!kind || e.kind === kind) &&
         (!category || e.categoryId === category) &&
@@ -112,6 +113,8 @@ function selectedEntries() {
     );
 }
 function period() {
+  if (view === "entries" && allDates)
+    return '<div class="period"><span>Весь период</span></div>';
   const label = new Intl.DateTimeFormat("ru-RU", {
     month: "long",
     year: "numeric",
@@ -200,7 +203,7 @@ function entriesView() {
       (n, e) => n + (e.kind === "transfer" ? 0 : cents(e.amount)),
       0,
     );
-  return `<div class="heading"><div><p class="eyebrow">ИСТОРИЯ УЧЕТА</p><h1>Операции</h1></div>${btn("new-entry", icon("plus") + "Добавить", "add-button")}</div><div class="row between">${period()}${category ? btn("clear-category", "Сбросить категорию", "text-button") : ""}</div>${accountPills()}<div class="search"><input id="search" type="search" placeholder="Поиск по записям" value="${esc(query)}" aria-label="Поиск операций"><select id="kind-filter" aria-label="Тип операции"><option value="">Все операции</option>${[
+  return `<div class="heading"><div><p class="eyebrow">ИСТОРИЯ УЧЕТА</p><h1>Операции</h1></div>${btn("new-entry", icon("plus") + "Добавить", "add-button")}</div><div class="row between">${period()}${category ? btn("clear-category", "Сбросить категорию", "text-button") : ""}</div>${accountPills()}<div class="accounts">${btn("all-period", allDates ? "По месяцам" : "Весь период", `pill ${allDates ? "active" : ""}`)}</div><div class="search"><input id="search" type="search" placeholder="Поиск по записям" value="${esc(query)}" aria-label="Поиск операций"><select id="kind-filter" aria-label="Тип операции"><option value="">Все операции</option>${[
     ["expense", "Расходы"],
     ["income", "Доходы"],
     ["transfer", "Переводы"],
@@ -1186,6 +1189,20 @@ async function exportFile() {
   });
   download(await response.blob(), "finance-" + today() + ".xlsx");
 }
+async function showImported(bookId, connected) {
+  if (connected) {
+    // A background sync may still carry the snapshot from before this import.
+    const snapshot = await api(`/api/books/${bookId}/sync`);
+    await db.accept(snapshot, bookId);
+  }
+  if ((await db.meta("settings")).bookId !== bookId)
+    throw Error("Книга переключена. Откройте нужную книгу");
+  allDates = true;
+  account = kind = category = query = "";
+  view = "entries";
+  location.hash = "entries";
+  await refresh();
+}
 async function importFile(file) {
   if (importFile.busy) throw Error("Другой файл еще обрабатывается");
   if (file.size > 10 * 1024 * 1024) throw Error("Файл больше 10 MiB");
@@ -1228,6 +1245,7 @@ async function importFile(file) {
       (!connected &&
         (await db.meta(`local-import:${bookId}:${proposal.fileHash}`)))
     ) {
+      await showImported(bookId, connected);
       toast("Этот файл уже импортирован");
       return;
     }
@@ -1283,7 +1301,6 @@ async function importFile(file) {
           result = await api(`/api/books/${bookId}/import/${proposal.id}`, {
             includeDuplicates: data.getAll("duplicates"),
           });
-          await sync();
         } else {
           const included = new Set(data.getAll("duplicates"));
           const commands = proposal.commands.filter(
@@ -1313,7 +1330,7 @@ async function importFile(file) {
           );
         }
         dialog.close();
-        await refresh();
+        await showImported(bookId, connected);
         backgroundSync();
         toast(
           result.alreadyApplied
@@ -1635,6 +1652,10 @@ document.addEventListener("click", (event) => {
           render();
           break;
         }
+        case "all-period":
+          allDates = !allDates;
+          render();
+          break;
         case "account-filter":
           account = target.dataset.id;
           render();

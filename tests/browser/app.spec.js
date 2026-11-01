@@ -511,6 +511,7 @@ test("canceling a nested category and expanding categories never loses the amoun
 });
 
 async function importWorkbook(page, bytes, name = "sample.xlsx") {
+  await page.getByRole("link", { name: "Настройки", exact: true }).click();
   const chooser = page.waitForEvent("filechooser");
   await page
     .getByRole("button", { name: "Импортировать XLSX", exact: true })
@@ -562,6 +563,9 @@ test("local XLSX import and export need no account and preserve midnight without
     .getByRole("button", { name: "Импортировать", exact: true })
     .click();
   await expect(page.locator("dialog")).not.toBeVisible();
+  await expect(page.getByRole("heading", { name: "Операции", exact: true })).toBeVisible();
+  await expect(page.locator(".entry")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "По месяцам", exact: true })).toBeVisible();
   expect((await state(page)).state.entries[0]).toMatchObject({
     time: "00:00",
     amount: "12.34",
@@ -573,6 +577,7 @@ test("local XLSX import and export need no account and preserve midnight without
   const exported = page.waitForResponse((r) =>
     r.url().endsWith("/api/local-files/export"),
   );
+  await page.getByRole("link", { name: "Настройки", exact: true }).click();
   await page
     .getByRole("button", { name: "Выгрузить XLSX", exact: true })
     .click();
