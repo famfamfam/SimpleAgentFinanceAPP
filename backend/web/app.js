@@ -1496,14 +1496,14 @@ async function processAI() {
   if (processAI.busy || !navigator.onLine || !current.settings.connected || current.settings.revoked) return;
   processAI.busy = true;
   try {
-    const unsaved = ((await db.meta("ai-results")) || []).filter(x => x.bookId===current.settings.bookId && !x.saved && x.result.action==="add" && !x.result.receipt);
+    const unsaved = ((await db.meta("ai-results")) || []).filter(x => x.contextMode!=="explicit" && x.bookId===current.settings.bookId && !x.saved && x.result.action==="add" && !x.result.receipt);
     for (const saved of unsaved) {
       try { await finishAssistant(saved,saved.result.entries); }
       catch(error) { await db.reviewAssistant(saved.id, saved.bookId, "Проверьте перед сохранением: " + error.message); fail(error); }
     }
     const queue = (await db.meta("ai-queue")) || [];
     for (const item of queue) {
-      if (item.bookId !== current.settings.bookId || item.paused || item.retryAt > Date.now()) continue;
+      if (item.input.contextMode === "explicit" || item.bookId !== current.settings.bookId || item.paused || item.retryAt > Date.now()) continue;
       aiInFlight = item.input.id; await refresh();
       try {
         const response = await api(`/api/books/${item.bookId}/assistant`, item.input);

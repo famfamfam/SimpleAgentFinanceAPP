@@ -159,6 +159,9 @@ func (a *App) cleanup(ctx context.Context) {
 	}
 }
 func (a *App) cleanupExpired(ctx context.Context) error {
+	if err := a.cleanupChat(ctx); err != nil {
+		return err
+	}
 	for _, query := range []string{
 		`DELETE FROM assistant_requests WHERE created_at < now()-interval '30 days'`,
 		`DELETE FROM imports WHERE NOT applied AND created_at < now()-interval '7 days'`,

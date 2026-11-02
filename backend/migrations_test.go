@@ -14,7 +14,7 @@ func TestMigrationsPreserveLegacyDataAndRollbackFailures(t *testing.T) {
 	a := integrationApp(t)
 	ctx := context.Background()
 	// Reproduce the pre-migration release: its tables exist, but there is no ledger.
-	if _, err := a.db.Exec(ctx, `DROP TABLE schema_migrations;
+	if _, err := a.db.Exec(ctx, `DROP TABLE chat_media,chat_messages,assistant_tasks,chat_heads,schema_migrations;
 		INSERT INTO users(id,nickname,recovery_hash) VALUES('legacy','Owner','legacy-hash');
 		INSERT INTO books(id,owner_id,name,state,revision) VALUES('legacy-book','legacy','Family','{"entries":[{"amount":"123.45"}]}',7);
 		INSERT INTO mutations(book_id,id,user_id,request_hash,result) VALUES('legacy-book','pending','legacy','hash','{"ok":true}')`); err != nil {
@@ -24,10 +24,12 @@ func TestMigrationsPreserveLegacyDataAndRollbackFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	baseline, _ := fs.ReadFile(migrationFiles, "migrations/0001_initial.sql")
+	chat, _ := fs.ReadFile(migrationFiles, "migrations/0002_chat.sql")
 	next := fstest.MapFS{
 		"migrations/0001_initial.sql": &fstest.MapFile{Data: baseline},
-		"migrations/0002_test.sql":    &fstest.MapFile{Data: []byte(`ALTER TABLE books ADD COLUMN migration_test text NOT NULL DEFAULT 'kept'`)},
-		"migrations/0003_test.sql":    &fstest.MapFile{Data: []byte(`SELECT missing_function_for_migration_test()`)},
+		"migrations/0002_chat.sql":    &fstest.MapFile{Data: chat},
+		"migrations/0003_test.sql":    &fstest.MapFile{Data: []byte(`ALTER TABLE books ADD COLUMN migration_test text NOT NULL DEFAULT 'kept'`)},
+		"migrations/0004_test.sql":    &fstest.MapFile{Data: []byte(`SELECT missing_function_for_migration_test()`)},
 	}
 	if err := migrate(ctx, a.db, next); err == nil {
 		t.Fatal("broken SQL migration accepted")
@@ -36,7 +38,7 @@ func TestMigrationsPreserveLegacyDataAndRollbackFailures(t *testing.T) {
 	if err := a.db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='books' AND column_name='migration_test')`).Scan(&columnExists); err != nil || columnExists {
 		t.Fatal("failed batch left schema changes", err)
 	}
-	next["migrations/0003_test.sql"].Data = []byte(`CREATE INDEX migration_test_idx ON books(migration_test)`)
+	next["migrations/0004_test.sql"].Data = []byte(`CREATE INDEX migration_test_idx ON books(migration_test)`)
 	var group sync.WaitGroup
 	for range 2 {
 		group.Go(func() {
@@ -57,7 +59,7 @@ func TestMigrationsPreserveLegacyDataAndRollbackFailures(t *testing.T) {
 	if err := a.db.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&versions); err != nil {
 		t.Fatal(err)
 	}
-	if revision != 7 || amount != "123.45" || added != "kept" || mutations != 1 || versions != 3 {
+	if revision != 7 || amount != "123.45" || added != "kept" || mutations != 1 || versions != 4 {
 		t.Fatal("upgrade changed legacy data or replay history", revision, amount, added, mutations, versions)
 	}
 	if err := migrate(ctx, a.db, migrationFiles); err == nil || !strings.Contains(err.Error(), "unknown") {

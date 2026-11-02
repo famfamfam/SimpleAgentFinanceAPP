@@ -7,11 +7,16 @@ let connection;
 export function openDB() {
   if (connection) return connection;
   connection = new Promise((resolve, reject) => {
-    const r = indexedDB.open(name, 2);
+    const r = indexedDB.open(name, 3);
     r.onupgradeneeded = (event) => {
       for (const store of ["meta", "base", "outbox"])
         if (!r.result.objectStoreNames.contains(store))
           r.result.createObjectStore(store, { keyPath: "id" });
+      for (const name of ["messages", "media"]) if (!r.result.objectStoreNames.contains(name)) {
+        const store = r.result.createObjectStore(name, { keyPath:"key" });
+        store.createIndex("scope", "scope");
+        if (name === "messages") store.createIndex("scope-created", ["scope","createdAt","id"]);
+      }
       if (event.oldVersion === 1) {
         const store = r.transaction.objectStore("base"),
           rows = store.getAll();
@@ -343,7 +348,7 @@ export async function prepareBatch(expectedBook) {
       entities = new Set();
     for (const c of all) {
       const key = recordId(c.entity, c.data.id);
-      if (c.status !== "pending" || c.depends || entities.has(key)) continue;
+      if (c.taskId || c.status !== "pending" || c.depends || entities.has(key)) continue;
       entities.add(key);
       store.put({ ...c, sent: true });
       selected.push({ id: c.id, entity: c.entity, base: c.base, data: c.data });
