@@ -1,4 +1,6 @@
 export const paths = {
+  search: "M21 21l-6-6M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14Z",
+  filter: "M3 4h18l-7 8v7l-4 2v-9L3 4Z",
   apple:
     "M12 7c-8-5-12 3-8 10 3 6 5 4 8 4s5 2 8-4c4-7 0-15-8-10Zm0 0c0-5 3-6 5-6M12 7 9 3",
   bread: "M4 10a5 5 0 0 1 1-10h14a5 5 0 0 1 1 10v11H4V10Zm4 0v5m4-5v5m4-5v5",

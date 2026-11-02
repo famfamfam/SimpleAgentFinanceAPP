@@ -157,19 +157,6 @@ function notifyEntries(ids, bookId) {
   const link = document.createElement("button"); link.textContent = "Показать"; link.className = "text-button";
   link.onclick = () => revealEntries(ids, bookId).catch(fail); document.querySelector("#toast").append(" ", link);
 }
-function accountPills() {
-  return `<div class="accounts">${btn("account-filter", "Все счета", `pill ${!account ? "active" : ""}`, 'data-id=""')}${current.state.accounts
-    .filter((x) => !x.deleted)
-    .map((x) =>
-      btn(
-        "account-filter",
-        esc(x.name),
-        `pill ${account === x.id ? "active" : ""}`,
-        `data-id="${x.id}"`,
-      ),
-    )
-    .join("")}</div>`;
-}
 function empty(
   title = "Пока нет операций",
   text = "Добавьте первый расход или доход.<br>Запись сохранится, даже если нет сети.",
@@ -215,27 +202,35 @@ function entryList() {
         }
         return header + entryHTML(e);
       })
-      .join("") || empty()
+      .join("") || (current.state.entries.some(e => !e.deleted) || query || account || kind || category ? empty("Операций не найдено", "Измените период или условия поиска.") : empty())
   }${entries.length > 100 ? `<div class="pagination">${btn("page-prev", "Назад", "secondary", pageIndex === 0 ? "disabled" : "")}<span>${pageIndex + 1} / ${Math.ceil(entries.length / 100)}</span>${btn("page-next", "Дальше", "secondary", (pageIndex + 1) * 100 >= entries.length ? "disabled" : "")}</div>` : ""}`;
 }
+const entryKinds = {expense:"Расходы", income:"Доходы", transfer:"Переводы"};
+function entriesTotal() {
+  const entries = selectedEntries();
+  const sum = entries.reduce((total, entry) => total + (entry.kind === "transfer" ? 0 : cents(entry.amount)), 0);
+  return `Записей: ${entries.length} · ${rub(sum)}`;
+}
 function entriesView() {
-  const entries = selectedEntries(),
-    sum = entries.reduce(
-      (n, e) => n + (e.kind === "transfer" ? 0 : cents(e.amount)),
-      0,
-    );
-  return `<div class="heading"><div><p class="eyebrow">ИСТОРИЯ УЧЕТА</p><h1>Операции</h1></div>${btn("new-entry", icon("plus") + "Добавить", "add-button")}</div><div class="row between">${period()}${category ? btn("clear-category", "Сбросить категорию", "text-button") : ""}</div>${accountPills()}<div class="search"><input id="search" type="search" placeholder="Поиск по записям" value="${esc(query)}" aria-label="Поиск операций"><select id="kind-filter" aria-label="Тип операции"><option value="">Все операции</option>${[
-    ["expense", "Расходы"],
-    ["income", "Доходы"],
-    ["transfer", "Переводы"],
-  ]
-    .map(
-      ([v, n]) =>
-        `<option value="${v}" ${kind === v ? "selected" : ""}>${n}</option>`,
-    )
-    .join(
-      "",
-    )}</select></div><p class="list-total" id="list-total">Записей: ${entries.length} · ${rub(sum)}</p><p class="small edit-hint">Нажмите на операцию, чтобы изменить её.</p><section id="entries-list">${entryList()}</section>`;
+  const count = [account,kind,category].filter(Boolean).length;
+  return `<div class="entries-view">${period()}<div class="entries-tools"><div class="entries-search">${icon("search")}<input id="search" type="search" placeholder="Поиск" value="${esc(query)}" aria-label="Поиск операций"></div>${btn("entry-filters",icon("filter") + "Фильтры" + (count ? `<span class="filter-count">${count}</span>` : ""),"secondary entries-filter-button",'aria-label="Фильтры" aria-haspopup="dialog"')}</div>${count ? `<div class="entries-active-filters" role="group" aria-label="Активные фильтры">${account ? btn("account-filter",`<span>${esc(accountName(account))}</span>${icon("close")}`,"pill",'data-id="" aria-label="Сбросить счет"') : ""}${kind ? btn("clear-kind",`<span>${entryKinds[kind]}</span>${icon("close")}`,"pill",'aria-label="Сбросить тип операции"') : ""}${category ? btn("clear-category",`<span>${esc(categoryInfo(category)?.name || "Категория")}</span>${icon("close")}`,"pill",'aria-label="Сбросить категорию"') : ""}</div>` : ""}<p class="list-total" id="list-total">${entriesTotal()}</p><section id="entries-list">${entryList()}</section></div>`;
+}
+function entryFilterForm() {
+  const categoryOptions = (type, selected) => opts(current.state.categories.filter(c => (!c.deleted || c.id === category) && (!type || c.kind === type)), selected);
+  modal("Фильтры", `<form><label for="filter-account">Счет</label><select id="filter-account" name="accountId"><option value="">Все счета</option>${opts(current.state.accounts.filter(a => !a.deleted || a.id === account),account)}</select><label for="filter-kind">Тип операции</label><select id="filter-kind" name="kind"><option value="">Все операции</option>${Object.entries(entryKinds).map(([value,name]) => `<option value="${value}" ${kind === value ? "selected" : ""}>${name}</option>`).join("")}</select><label for="filter-category">Категория</label><select id="filter-category" name="categoryId"><option value="">Все категории</option>${categoryOptions(kind,category)}</select><div class="form-actions"><button class="primary" type="submit">Применить</button>${btn("clear-entry-filters","Сбросить фильтры","secondary")}</div></form>`, data => {
+    account = data.get("accountId") || "";
+    kind = data.get("kind") || "";
+    category = data.get("categoryId") || "";
+    pageIndex = 0; dialog.close(); render();
+  });
+  const form = dialog.querySelector("form");
+  const update = () => {
+    const selected = form.elements.categoryId.value;
+    form.elements.categoryId.innerHTML = `<option value="">Все категории</option>${categoryOptions(form.elements.kind.value,selected)}`;
+    form.elements.categoryId.disabled = form.elements.kind.value === "transfer";
+  };
+  form.elements.kind.addEventListener("change", update);
+  update();
 }
 function settingsView() {
   const connected = current.settings.connected;
@@ -313,6 +308,7 @@ function assistantView() {
   return `<div class="assistant"><div class="chat-heading"><h1>Помощник</h1>${btn("ai-new-task", icon("plus") + "Новая задача", "text-button")}</div>${entryReturn ? `<aside class="draft-banner"><span>Черновик операции сохранён</span>${btn("entry-return", "Назад к операции", "secondary")}</aside>` : ""}<div class="chat-messages" role="log" aria-label="Сообщения помощника">${messages.length ? history : `<div class="assistant-intro"><span class="brand-mark">✧</span><h2>Расскажите, что потратили</h2><p class="small">Текст или голос — помощник добавит понятную операцию или уточнит детали. Чек проверите перед сохранением.</p><div class="suggestions">${["Вчера продукты 850 рублей", "Сколько потратили на кафе в этом месяце?"].map(x => btn("suggestion",esc(x),"pill",`data-text="${esc(x)}"`)).join("")}</div></div>`}</div>${!current.settings.connected ? '<p class="small">Подключите синхронизацию в настройках для работы помощника. Без сети запрос останется в очереди.</p>' : ""}<form id="ai-form" class="ai-input"><div id="ai-attachment" class="attachment">${attachmentHTML()}</div><label hidden for="ai-text">Сообщение помощнику</label><div class="ai-compose-row ai-tools">${btn("ai-photo", icon("photo"), "icon-button", 'aria-label="Приложить фото чека"')}<textarea rows="1" id="ai-text" placeholder="Сообщение…" maxlength="4096">${esc(aiText)}</textarea>${btn(recording ? "ai-stop" : "ai-record", icon(recording ? "stop" : "mic"), `icon-button ${recording ? "record-stop" : ""}`, `aria-label="${recording ? "Остановить запись" : "Записать голос"}" aria-pressed="${!!recording}"`)}<button class="primary icon-button" type="submit" aria-label="Отправить">${icon("arrowUp")}</button></div><p class="small" id="ai-status">${aiQueue.length ? `Запросов в очереди: ${aiQueue.length}` : ""}</p></form></div>`;
 }
 function headerHTML(status, offline) {
+  if (view === "entries") return `<header class="topbar entries-header"><h1>Операции</h1><div class="row"><span class="status" aria-label="${esc(status)}" title="${esc(status)}"><i class="dot ${offline || current.pending.length ? "offline" : ""}"></i></span>${btn("sync",icon("sync"),"icon-button",'aria-label="Синхронизировать"')}${current.settings.revoked ? "" : btn("new-entry",icon("plus"),"icon-button entry-add",'aria-label="Добавить"')}</div></header>`;
   if (view !== "overview") return `<header class="topbar"><div class="brand"><img class="app-icon" src="/icon.svg" width="36" height="36" alt=""><span>Финансы</span></div><div class="row"><span class="status"><i class="dot ${offline || current.pending.length ? "offline" : ""}"></i>${status}</span>${btn("sync",icon("sync"),"icon-button",'aria-label="Синхронизировать"')}</div></header>`;
   return `<header class="topbar overview-header"><img class="app-icon" src="/icon.svg" width="32" height="32" alt="Финансы"><div class="overview-account">${icon("wallet")}<select id="overview-account" aria-label="Счет обзора"><option value="">Итого</option>${opts(current.state.accounts.filter(a=>!a.deleted),account)}</select></div><div class="row"><span class="status" aria-label="${esc(status)}" title="${esc(status)}"><i class="dot ${offline || current.pending.length ? "offline" : ""}"></i></span>${btn("sync",icon("sync"),"icon-button",'aria-label="Синхронизировать"')}</div></header>`;
 }
@@ -1826,8 +1822,18 @@ document.addEventListener("click", (event) => {
           category = target.dataset.id; query = ""; kind = ringKind; pageIndex = 0;
           location.hash = "entries";
           break;
+        case "entry-filters":
+          entryFilterForm();
+          break;
+        case "clear-kind":
+          kind = ""; pageIndex = 0; render();
+          break;
+        case "clear-entry-filters":
+          account = kind = category = query = ""; pageIndex = 0;
+          dialog.close(); render();
+          break;
         case "clear-category":
-          category = "";
+          category = ""; pageIndex = 0;
           render();
           break;
         case "all-entries":
@@ -2213,16 +2219,11 @@ document.addEventListener("input", (event) => {
   if (event.target.id === "search") {
     query = event.target.value; pageIndex = 0;
     document.querySelector("#entries-list").innerHTML = entryList();
-    document.querySelector("#list-total").textContent =
-      "Записей: " + selectedEntries().length;
+    document.querySelector("#list-total").textContent = entriesTotal();
   }
 });
 document.addEventListener("change", (event) => {
   if (event.target.id === "overview-account") { account = event.target.value; pageIndex = 0; render(); }
-  if (event.target.id === "kind-filter") {
-    kind = event.target.value; pageIndex = 0;
-    render();
-  }
 });
 document.addEventListener("submit", async (event) => {
   if (event.target.id !== "ai-form") return;
