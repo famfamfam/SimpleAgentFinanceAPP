@@ -77,6 +77,7 @@ const accountName = (id) =>
 const categoryInfo = (id) => current.state.categories.find((x) => x.id === id);
 function toast(message) {
   const el = document.querySelector("#toast");
+  (dialog.open ? dialog : document.body).append(el);
   el.textContent = message;
   el.classList.add("show");
   clearTimeout(toastTimer);
@@ -114,8 +115,8 @@ function periodLabel(value = selection) {
 function period() {
   return `<div class="period">${selection.mode !== "all" ? btn("prev", icon("left"), "icon-button", 'aria-label="Предыдущий период"') : ""}${btn("period", esc(periodLabel()), "period-label", 'aria-label="Выбрать период"')}${selection.mode !== "all" ? btn("next", icon("right"), "icon-button", 'aria-label="Следующий период"') : ""}</div>`;
 }
-function periodForm() {
-  const value = { ...selection };
+function periodForm(mode = selection.mode) {
+  const value = { ...selection, mode };
   modal("Выбор периода", `<form><label for="period-mode">Период</label><select id="period-mode" name="mode">${[["day","День"],["week","Неделя"],["month","Месяц"],["year","Год"],["range","Период"],["all","Всё время"]].map(([id,label]) => `<option value="${id}" ${id === value.mode ? "selected" : ""}>${label}</option>`).join("")}</select><div id="period-anchor"><label for="period-date">Дата</label><input id="period-date" name="anchor" type="date" value="${esc(value.anchor)}"></div><div id="period-range" class="form-grid"><div><label for="period-from">С</label><input id="period-from" name="from" type="date" value="${value.from || today()}"></div><div><label for="period-to">По</label><input id="period-to" name="to" type="date" value="${value.to || today()}"></div></div><p class="small spaced" id="period-preview"></p><p class="small spaced">Экспорт: все типы операций · ${account ? esc(accountName(account)) : "все счета"}</p><p class="form-error"></p><div class="form-actions"><button class="primary" type="submit">Применить</button>${btn("period-export", "Выгрузить XLSX", "secondary")}</div></form>`, async data => {
     selection = periodRange(data.get("mode"), data.get("anchor") || today(), data.get("from"), data.get("to"));
     pageIndex = 0; dialog.close(); render();
@@ -190,13 +191,14 @@ function expenseChart(groups, total, label = "Расходы") {
       return arc;
     })
     .join("");
-  return `<div class="expense-chart" role="img" aria-label="${label} по категориям: ${esc(rub(total))}"><svg viewBox="0 0 120 120" aria-hidden="true">${arcs}</svg><div class="chart-total"><span class="small">${label}</span><strong>${rub(total)}</strong></div></div>`;
+  return `<div class="expense-chart" role="img" aria-label="${label} по категориям: ${esc(rub(total))}"><svg viewBox="0 0 120 120" aria-hidden="true"><circle class="chart-track" cx="60" cy="60" r="48"/><circle class="chart-guide" cx="60" cy="60" r="35" stroke-dasharray="3 2"/>${arcs}</svg><div class="chart-total"><span class="small">${label}</span><strong>${rub(total)}</strong></div></div>`;
 }
 function overview() {
   const entries = selectedEntries(false), totals = summarize(current.state, entries), groups = new Map();
   for (const entry of entries) if (entry.kind === ringKind) groups.set(entry.categoryId, (groups.get(entry.categoryId) || 0) + cents(entry.amount));
   const sorted = [...groups].sort((a,b) => b[1] - a[1]), total = totals[ringKind], label = ringKind === "expense" ? "Расходы" : "Доходы";
-  return `<div class="heading"><h1>Ваши финансы</h1>${btn("new-entry", icon("plus") + "Добавить", "add-button")}</div>${period()}${accountPills()}<div class="segmented ring-tabs">${btn("ring-expense", "Расходы", ringKind === "expense" ? "active" : "")}${btn("ring-income", "Доходы", ringKind === "income" ? "active" : "")}</div><div class="period-totals"><span>Доходы <strong>${rub(totals.income)}</strong></span><span>Расходы <strong>${rub(totals.expense)}</strong></span></div><section class="panel">${expenseChart(sorted, total, label)}${sorted.length ? sorted.map(([id,sum]) => { const c = categoryInfo(id); return `<button class="category-row" data-action="category-filter" data-id="${esc(id)}">${coloredIcon(c)}<span class="grow category-label">${esc(c?.name || "Категория")}</span><span class="cat-sum">${rub(sum)}<span class="cat-share">${Math.round(sum / total * 100)}%</span></span></button>`; }).join("") : `<p class="small chart-empty">${label === "Расходы" ? "Расходов" : "Доходов"} за этот период нет</p>`}</section>`;
+  const ranges = [["day","День"],["week","Неделя"],["month","Месяц"],["year","Год"],["range","Период"]];
+  return `<div class="overview"><h1 class="visually-hidden">Ваши финансы</h1><div class="overview-kind">${btn("ring-expense", "Расходы", ringKind === "expense" ? "active" : "")}${btn("ring-income", "Доходы", ringKind === "income" ? "active" : "")}</div><section class="overview-chart-panel"><div class="period-shortcuts" aria-label="Быстрый выбор периода">${ranges.map(([mode,text])=>btn("period-mode",text,selection.mode === mode || (mode === "range" && selection.mode === "all") ? "active" : "",`data-mode="${mode}" aria-pressed="${selection.mode === mode || (mode === "range" && selection.mode === "all")}"`)).join("")}</div>${period()}<div class="overview-ring">${expenseChart(sorted, total, label)}${btn("new-entry",icon("plus"),"chart-add",'aria-label="Добавить"')}</div><div class="period-totals"><span>Доходы <strong>${rub(totals.income)}</strong></span><span>Расходы <strong>${rub(totals.expense)}</strong></span></div></section><section class="overview-categories" aria-label="${label} по категориям">${sorted.length ? sorted.map(([id,sum]) => { const c = categoryInfo(id); return `<button class="category-row" data-action="category-filter" data-id="${esc(id)}">${coloredIcon(c)}<span class="category-label">${esc(c?.name || "Категория")}</span><span class="category-percent">${Math.round(sum / total * 100)}%</span><span class="cat-sum">${rub(sum)}</span></button>`; }).join("") : `<p class="small chart-empty">${label === "Расходы" ? "Расходов" : "Доходов"} за этот период нет</p>`}</section></div>`;
 }
 function entryList() {
   const entries = selectedEntries();
@@ -282,7 +284,11 @@ function assistantView() {
     ...aiQueue.map(x => ({ ...x, id:x.input.id, prompt:x.input.text, audio:x.input.audio, queued:true })),
   ].sort((a,b) => (a.createdAt || 0) - (b.createdAt || 0));
   const history = messages.map(x => `<div class="chat-task"><section class="chat-user"><p>${esc(x.prompt || (x.audio ? "Голосовое сообщение" : "Фото чека"))}</p>${voicePlayer(x.audio,x.id)}</section>${x.queued ? `<section class="assistant-result ai-queued"><p class="small">${esc(x.error || (aiInFlight === x.id ? (x.audio ? "Отправляется голос · обрабатывается" : "Обрабатывается") : x.paused ? "Отправка приостановлена" : "В очереди"))}</p><div class="row spaced">${x.error || x.paused ? btn("ai-retry", "Повторить", "secondary", `data-id="${esc(x.id)}"`) : ""}${btn("ai-cancel", "Убрать из очереди", "text-button", `data-id="${esc(x.id)}" ${aiInFlight === x.id ? "disabled" : ""}`)}</div></section>` : `<section class="assistant-result"><p>${esc(x.saved ? "Операции добавлены" : x.result.text)}</p>${!x.saved && x.result.question?.choices?.length ? `<div class="clarification-choices">${x.result.question.choices.map(c => btn("ai-choice", esc(c.label), "secondary", `data-id="${esc(x.id)}" data-category="${esc(c.categoryId)}"`)).join("")}</div>` : ""}${x.result.entries?.length && (x.saved || x.result.action !== "clarify") ? `<p class="small spaced">${x.result.entries.length} операций${x.result.total ? " · итог чека " + esc(x.result.total) + " ₽" : ""}</p>${btn("ai-review", x.saved ? "Посмотреть операции" : "Проверить и сохранить", "secondary spaced", `data-id="${esc(x.id)}"`)}` : ""}</section>`}</div>`).join("");
-  return `<div class="assistant"><div class="chat-heading"><h1>Помощник</h1>${btn("ai-new-task", icon("plus") + "Новая задача", "text-button")}</div>${entryReturn ? `<aside class="draft-banner"><span>Черновик операции сохранён</span>${btn("entry-return", "Назад к операции", "secondary")}</aside>` : ""}<div class="chat-messages" role="log" aria-label="Сообщения помощника">${messages.length ? history : `<div class="assistant-intro"><span class="brand-mark">✧</span><h2>Расскажите, что потратили</h2><p class="small">Текст или голос — помощник добавит понятную операцию или уточнит детали. Чек проверите перед сохранением.</p><div class="suggestions">${["Вчера продукты 850 рублей", "Сколько потратили на кафе в этом месяце?"].map(x => btn("suggestion",esc(x),"pill",`data-text="${esc(x)}"`)).join("")}</div></div>`}</div>${!current.settings.connected ? '<p class="small">Подключите синхронизацию в настройках для работы помощника. Без сети запрос останется в очереди.</p>' : ""}<form id="ai-form" class="ai-input"><div id="ai-attachment" class="attachment">${attachmentHTML()}</div><label hidden for="ai-text">Сообщение помощнику</label><textarea rows="1" id="ai-text" placeholder="Сообщение…" maxlength="4096">${esc(aiText)}</textarea><div class="ai-tools"><div class="row">${btn("ai-photo", icon("photo"), "icon-button", 'aria-label="Приложить фото чека"')}${btn(recording ? "ai-stop" : "ai-record", icon(recording ? "stop" : "mic"), `icon-button ${recording ? "record-stop" : ""}`, `aria-label="${recording ? "Остановить запись" : "Записать голос"}" aria-pressed="${!!recording}"`)}</div><button class="primary icon-button" type="submit" aria-label="Отправить">${icon("arrowUp")}</button></div><p class="small" id="ai-status">${aiQueue.length ? `Запросов в очереди: ${aiQueue.length}` : "Отправка — по кнопке со стрелкой"}</p></form></div>`;
+  return `<div class="assistant"><div class="chat-heading"><h1>Помощник</h1>${btn("ai-new-task", icon("plus") + "Новая задача", "text-button")}</div>${entryReturn ? `<aside class="draft-banner"><span>Черновик операции сохранён</span>${btn("entry-return", "Назад к операции", "secondary")}</aside>` : ""}<div class="chat-messages" role="log" aria-label="Сообщения помощника">${messages.length ? history : `<div class="assistant-intro"><span class="brand-mark">✧</span><h2>Расскажите, что потратили</h2><p class="small">Текст или голос — помощник добавит понятную операцию или уточнит детали. Чек проверите перед сохранением.</p><div class="suggestions">${["Вчера продукты 850 рублей", "Сколько потратили на кафе в этом месяце?"].map(x => btn("suggestion",esc(x),"pill",`data-text="${esc(x)}"`)).join("")}</div></div>`}</div>${!current.settings.connected ? '<p class="small">Подключите синхронизацию в настройках для работы помощника. Без сети запрос останется в очереди.</p>' : ""}<form id="ai-form" class="ai-input"><div id="ai-attachment" class="attachment">${attachmentHTML()}</div><label hidden for="ai-text">Сообщение помощнику</label><div class="ai-compose-row ai-tools">${btn("ai-photo", icon("photo"), "icon-button", 'aria-label="Приложить фото чека"')}<textarea rows="1" id="ai-text" placeholder="Сообщение…" maxlength="4096">${esc(aiText)}</textarea>${btn(recording ? "ai-stop" : "ai-record", icon(recording ? "stop" : "mic"), `icon-button ${recording ? "record-stop" : ""}`, `aria-label="${recording ? "Остановить запись" : "Записать голос"}" aria-pressed="${!!recording}"`)}<button class="primary icon-button" type="submit" aria-label="Отправить">${icon("arrowUp")}</button></div><p class="small" id="ai-status">${aiQueue.length ? `Запросов в очереди: ${aiQueue.length}` : ""}</p></form></div>`;
+}
+function headerHTML(status, offline) {
+  if (view !== "overview") return `<header class="topbar"><div class="brand"><img class="app-icon" src="/icon.svg" width="36" height="36" alt=""><span>Финансы</span></div><div class="row"><span class="status"><i class="dot ${offline || current.pending.length ? "offline" : ""}"></i>${status}</span>${btn("sync",icon("sync"),"icon-button",'aria-label="Синхронизировать"')}</div></header>`;
+  return `<header class="topbar overview-header"><img class="app-icon" src="/icon.svg" width="32" height="32" alt="Финансы"><div class="overview-account">${icon("wallet")}<select id="overview-account" aria-label="Счет обзора"><option value="">Итого</option>${opts(current.state.accounts.filter(a=>!a.deleted),account)}</select></div><div class="row"><span class="status" aria-label="${esc(status)}" title="${esc(status)}"><i class="dot ${offline || current.pending.length ? "offline" : ""}"></i></span>${btn("sync",icon("sync"),"icon-button",'aria-label="Синхронизировать"')}</div></header>`;
 }
 function render() {
   if (!current) return;
@@ -310,7 +316,7 @@ function render() {
         : current.pending.length
           ? `${current.pending.length} в очереди`
           : "Сохранено";
-  root.innerHTML = `<div class="shell"><header class="topbar"><div class="brand"><img class="app-icon" src="/icon.svg" width="36" height="36" alt=""><span>Финансы</span></div><div class="row"><span class="status"><i class="dot ${offline || current.pending.length ? "offline" : ""}"></i>${status}</span>${btn("sync", icon("sync"), "icon-button", 'aria-label="Синхронизировать"')}</div></header><aside id="app-update" class="update-banner" ${updateReady ? "" : "hidden"}><span>Новая версия готова</span>${btn("apply-update", "Обновить", "secondary")}</aside>${current.settings.revoked ? '<div class="error-banner">Доступ к общей книге отозван. Локальная копия закрыта. Скачайте свою резервную копию и выйдите в настройках.</div>' : ""}${current.settings.authRequired ? `<div class="error-banner">Сессия завершена. Записи на устройстве сохранены. ${btn("recover", "Войти по ключу", "text-button")}</div>` : ""}${issues.length ? `<div class="error-banner">${issues.length} изменений требуют внимания. ${btn("conflicts", "Разобрать", "text-button")}</div>` : ""}${current.settings.revoked && view !== "settings" ? "" : view === "entries" ? entriesView() : view === "assistant" ? assistantView() : view === "settings" ? settingsView() : overview()}</div><nav class="nav" aria-label="Основная навигация">${[
+  root.innerHTML = `<div class="shell">${headerHTML(status,offline)}<aside id="app-update" class="update-banner" ${updateReady ? "" : "hidden"}><span>Новая версия готова</span>${btn("apply-update", "Обновить", "secondary")}</aside>${current.settings.revoked ? '<div class="error-banner">Доступ к общей книге отозван. Локальная копия закрыта. Скачайте свою резервную копию и выйдите в настройках.</div>' : ""}${current.settings.authRequired ? `<div class="error-banner">Сессия завершена. Записи на устройстве сохранены. ${btn("recover", "Войти по ключу", "text-button")}</div>` : ""}${issues.length ? `<div class="error-banner">${issues.length} изменений требуют внимания. ${btn("conflicts", "Разобрать", "text-button")}</div>` : ""}${current.settings.revoked && view !== "settings" ? "" : view === "entries" ? entriesView() : view === "assistant" ? assistantView() : view === "settings" ? settingsView() : overview()}</div><nav class="nav" aria-label="Основная навигация">${[
     ["overview", "Обзор", "overview"],
     ["entries", "Операции", "list"],
     ["assistant", "Помощник", "spark"],
@@ -342,7 +348,11 @@ function render() {
   resizeComposer();
   if (view === "settings") offlineReady();
 }
+dialog.addEventListener("close", () => {
+  if (!dialog.open) { const toast = document.querySelector("#toast"); if (toast) document.body.append(toast); }
+});
 function modal(title, content, submit, cancel) {
+  document.body.append(document.querySelector("#toast"));
   dialog.dataset.bookId = current.settings.bookId;
   dialog.innerHTML = `<div class="dialog-head"><h2>${title}</h2>${btn("close", icon("close"), "icon-button", 'aria-label="Закрыть"')}</div>${content}`;
   dialog.querySelectorAll("label").forEach((label, index) => {
@@ -538,6 +548,7 @@ function entryForm(entry, restored) {
         if (current.settings.bookId !== bookId) throw Error("Книга изменилась. Откройте операцию заново");
         remember();
         entryReturn = { draft, expanded };
+        await db.setMeta("ai-context:" + bookId, null);
         await db.setMeta("entry-draft:" + bookId, entryReturn);
         if (!aiText.trim() && (draft.amount || draft.note)) {
           aiText = `${draft.kind === "income" ? "Доход" : draft.kind === "transfer" ? "Перевод" : "Расход"} ${draft.amount ? draft.amount + " ₽" : ""} ${draft.note}`.trim().slice(0, 4096);
@@ -1008,6 +1019,8 @@ function catalogForm(entity, id, context = {}) {
       const started = key(), revision = generation;
       if (started !== requestKey) { variants = []; previous = []; requestId = ""; requestKey = started; }
       pending = true; update(); aiButton.setAttribute("aria-busy", "true");
+      aiButton.innerHTML = '<span class="checking" aria-hidden="true"></span>';
+      form.querySelector(".form-error").textContent = "";
       try {
         if (!variants.length) {
           requestId ||= crypto.randomUUID();
@@ -1027,8 +1040,8 @@ function catalogForm(entity, id, context = {}) {
         dialog.querySelector("#catalog-preview").innerHTML = icon(variant.icon);
         dialog.querySelectorAll("[data-icon]").forEach(el => el.setAttribute("aria-pressed", String(el.dataset.icon === variant.icon)));
         chooseColor(variant.color); filterIcons();
-      } catch (error) { if (form.isConnected && key() === started) form.querySelector(".form-error").textContent = error.message; }
-      finally { pending = false; update(); aiButton.removeAttribute("aria-busy"); }
+      } catch (error) { if (form.isConnected && key() === started) fail(error); }
+      finally { pending = false; update(); aiButton.removeAttribute("aria-busy"); aiButton.innerHTML = icon("spark"); }
     });
   }
 }
@@ -1169,10 +1182,11 @@ function download(blob, name) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
-function chooseFile(accept, callback) {
+function chooseFile(accept, callback, capture) {
   const input = document.createElement("input");
   input.type = "file";
   input.accept = accept;
+  if (capture) input.setAttribute("capture", capture);
   input.addEventListener(
     "change",
     () =>
@@ -1436,7 +1450,7 @@ async function finishAssistant(saved, entries) {
     await db.setMeta("entry-draft:" + saved.bookId, null);
     if (entryReturn?.draft.id === saved.entryDraftId) entryReturn = null;
   }
-  const background = () => view !== "assistant" || dialog.open || !!aiText.trim() || !!aiAttachment || !!recording;
+  const background = () => view !== "assistant" || dialog.open || !!aiText.trim() || !!aiAttachment || !!recording || (entryReturn && entryReturn.draft.id !== saved.entryDraftId);
   await revealEntries(result.ids, saved.bookId, background);
   backgroundSync();
 }
@@ -1754,6 +1768,10 @@ document.addEventListener("click", (event) => {
           }
           break;
         case "period": periodForm(); break;
+        case "period-mode":
+          if (target.dataset.mode === "range") periodForm("range");
+          else { selection = periodRange(target.dataset.mode); pageIndex = 0; render(); }
+          break;
         case "prev": case "next":
           selection = shiftPeriod(selection, action === "prev" ? -1 : 1); pageIndex = 0; render(); break;
         case "ring-expense": case "ring-income": ringKind = action === "ring-expense" ? "expense" : "income"; render(); break;
@@ -2103,7 +2121,13 @@ document.addEventListener("click", (event) => {
           await refresh();
           break;
         case "ai-photo":
-          chooseFile("image/*", imageAttachment);
+          modal("Фото чека", `<div class="stack">${btn("ai-file", icon("photo") + "Выбрать файл", "secondary")}${btn("ai-camera", icon("camera") + "Сделать фото", "secondary")}</div>`);
+          break;
+        case "ai-file":
+          dialog.close(); chooseFile("image/*", imageAttachment);
+          break;
+        case "ai-camera":
+          dialog.close(); chooseFile("image/*", imageAttachment, "environment");
           break;
         case "ai-record":
           await recordAudio();
@@ -2146,6 +2170,7 @@ document.addEventListener("input", (event) => {
   }
 });
 document.addEventListener("change", (event) => {
+  if (event.target.id === "overview-account") { account = event.target.value; pageIndex = 0; render(); }
   if (event.target.id === "kind-filter") {
     kind = event.target.value; pageIndex = 0;
     render();

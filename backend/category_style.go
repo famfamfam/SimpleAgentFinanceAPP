@@ -120,15 +120,6 @@ func (a *App) categoryStyle(w http.ResponseWriter, r *http.Request) error {
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	for _, limit := range []struct {
-		key    string
-		max    int
-		window time.Duration
-	}{{"ai-ip:" + clientIP(r), 30, time.Minute}, {"ai-user:" + u.ID, 100, 24 * time.Hour}, {"ai-global", 1000, 24 * time.Hour}} {
-		if err = a.limit(r, limit.key, limit.max, limit.window); err != nil {
-			return err
-		}
-	}
 	release, err := a.acquireAISlot(ctx)
 	if err != nil {
 		return err

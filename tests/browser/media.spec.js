@@ -14,6 +14,7 @@ test("sending waits for image processing and then queues the attachment", async 
   });
   const chooser = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "Приложить фото чека", exact: true }).click();
+  await page.getByRole("button", { name: "Выбрать файл", exact: true }).click();
   await (await chooser).setFiles({ name: "test-receipt.png", mimeType: "image/png", buffer: await readFile("backend/web/icon-192.png") });
   await page.locator("#ai-text").fill("Разобрать чек");
   await page.getByRole("button", { name: /Отправить/ }).click();
@@ -24,6 +25,21 @@ test("sending waits for image processing and then queues the attachment", async 
   await page.getByRole("button", { name: /Отправить/ }).click();
   await expect.poll(() => page.evaluate(async () => ((await (await import("/db.js")).meta("ai-queue")) || []).length)).toBe(1);
   expect(await page.evaluate(async () => (await (await import("/db.js")).meta("ai-queue"))[0].input.image)).toMatch(/^data:image\/jpeg;base64,/);
+});
+
+test("gallery offers a file picker and a camera with a rear-camera hint",async({page})=>{
+  await page.goto("/#assistant");await page.waitForFunction(()=>window.__financeReady);
+  for(const camera of [true,false]) {
+    await page.getByRole("button",{name:"Приложить фото чека",exact:true}).click();
+    await expect(page.getByRole("button",{name:"Выбрать файл",exact:true})).toBeVisible();
+    await expect(page.getByRole("button",{name:"Сделать фото",exact:true})).toBeVisible();
+    const chooser=page.waitForEvent("filechooser");
+    await page.getByRole("button",{name:camera?"Сделать фото":"Выбрать файл",exact:true}).click();
+    const file=await chooser;
+    expect(await file.element().getAttribute("capture")).toBe(camera?"environment":null);
+    expect(await file.element().getAttribute("accept")).toBe("image/*");
+    await file.setFiles([]);
+  }
 });
 
 test("leaving the assistant stops recording and releases microphone tracks", async ({ page }) => {

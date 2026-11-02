@@ -21,6 +21,15 @@ test("dashboard, category editor and chat fit narrow screens and keyboard height
     });expect(spacing.overflow).toBe(false);expect(spacing.gap).toBeGreaterThanOrEqual(12);
     await page.getByRole("button",{name:"Закрыть",exact:true}).click();
     await page.getByRole("link",{name:"Помощник",exact:true}).click();
+    await expect(page.locator("#ai-text")).toBeVisible();
+    await page.locator("#ai-text").fill("");
+    const row=await page.evaluate(()=>{
+      const field=document.querySelector('#ai-text');field.focus();
+      const elements=[document.querySelector('[data-action="ai-photo"]'),field,document.querySelector('.ai-tools [data-action="ai-record"]'),document.querySelector('#ai-form [type=submit]')];
+      return {rects:elements.map(e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,bottom:r.bottom,height:r.height};}),outline:getComputedStyle(field).outlineStyle};
+    });
+    expect(row.outline).toBe("none");expect(row.rects[1].height).toBeLessThanOrEqual(48);
+    for(let i=1;i<row.rects.length;i++)expect(row.rects[i-1].right).toBeLessThanOrEqual(row.rects[i].left);
     await page.setViewportSize({width,height:460});await page.locator("#ai-text").fill("Текст с переносом строки\nВторая строка");
     const fit=await page.evaluate(()=>({overflow:document.documentElement.scrollWidth>innerWidth,bottom:document.querySelector("#ai-form").getBoundingClientRect().bottom,nav:document.querySelector(".nav").getBoundingClientRect().top}));
     expect(fit.overflow).toBe(false);expect(fit.bottom).toBeLessThanOrEqual(fit.nav);

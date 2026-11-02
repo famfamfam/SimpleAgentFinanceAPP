@@ -162,6 +162,20 @@ test("new task and inactivity clear model context without deleting messages",asy
   await expect(page.locator(".chat-task")).toHaveCount(4);
 });
 
+test("entering the assistant from a new operation starts a new task",async({page})=>{
+  const inputs=[];
+  await connected(page,async route=>{inputs.push(route.request().postDataJSON());await route.fulfill({json:{text:"Статистика",action:"answer",entries:[]}});});
+  await page.locator("#ai-text").fill("Расходы за год");await page.getByRole("button",{name:"Отправить",exact:true}).click();
+  await expect(page.locator(".assistant-result:not(.ai-queued)")).toHaveCount(1);
+  await page.getByRole("link",{name:"Обзор",exact:true}).click();await page.getByRole("button",{name:"Добавить",exact:true}).click();
+  await page.getByRole("textbox",{name:"Сумма",exact:true}).fill("37");
+  await page.getByRole("button",{name:"Добавить через помощника",exact:true}).click();
+  await expect(page.locator("#ai-text")).toContainText("37");
+  await page.getByRole("button",{name:"Отправить",exact:true}).click();await expect.poll(()=>inputs.length).toBe(2);
+  expect(inputs[1].previous).toEqual([]);expect(inputs[1].taskId).not.toBe(inputs[0].taskId);
+  await expect(page.locator(".chat-task")).toHaveCount(2);
+});
+
 test("an invalid automatic proposal falls back to review without endless retries",async({page})=>{
   let calls=0;
   await connected(page,async route=>{calls++;const input=route.request().postDataJSON();await route.fulfill({json:{text:"Подготовлено",action:"add",entries:[draft(input,"00000000-0000-4000-8000-000000000000")]}});});

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -21,13 +22,18 @@ func TestCategoryStyleValidatesCachesAndSharesBudget(t *testing.T) {
 	t.Setenv("OPENROUTER_URL", provider.URL)
 	server := httptest.NewServer(a.routes())
 	defer server.Close()
-	client, _, _ := registerClient(t, server.URL, "Styles")
+	client, user, _ := registerClient(t, server.URL, "Styles")
 	book := newID()
 	call(t, client, "POST", server.URL+"/api/books", map[string]string{"id": book, "name": "Styles"}, 200)
 	var in CategoryStyleInput
 	json.Unmarshal([]byte(`{"name":"Еда","kind":"expense","icons":[{"id":"apple","label":"Яблоко"},{"id":"cake","label":"Торт"},{"id":"pizza","label":"Пицца"}],"colors":["#123456","#654321","#abcdef"]}`), &in)
 	in.ID = newID()
 	url := server.URL + "/api/books/" + book + "/category-style"
+	for _, key := range []string{"finance:ai-ip:127.0.0.1", "finance:ai-user:" + user, "finance:ai-global"} {
+		if err := a.redis.Set(context.Background(), key, 10000, 0).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	call(t, client, "POST", url, in, 200)
 	call(t, client, "POST", url, in, 200)
 	if calls.Load() != 1 {

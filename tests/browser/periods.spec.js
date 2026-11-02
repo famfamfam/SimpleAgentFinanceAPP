@@ -7,6 +7,16 @@ async function choosePeriod(page, mode, from, to) {
   if (from) await page.getByLabel("С", { exact: true }).fill(from);
   if (to) await page.getByLabel("По", { exact: true }).fill(to);
 }
+
+test("overview shortcuts switch periods and open custom dates directly",async({page})=>{
+  await page.goto("/");await page.waitForFunction(()=>window.__financeReady);
+  for(const label of ["День","Неделя","Год","Месяц"]) {
+    const button=page.getByRole("button",{name:label,exact:true});await button.click();await expect(button).toHaveAttribute("aria-pressed","true");
+  }
+  await page.getByRole("button",{name:"Период",exact:true}).click();
+  await expect(page.getByLabel("Период",{exact:true})).toHaveValue("range");
+  await expect(page.getByLabel("С",{exact:true})).toBeVisible();
+});
 test("period export includes both kinds, transfers and pending local data", async ({ page }) => {
   await page.goto("/"); await page.waitForFunction(() => window.__financeReady);
   await page.evaluate(async () => {
@@ -38,12 +48,12 @@ test("period export includes both kinds, transfers and pending local data", asyn
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Выгрузить XLSX", exact: true }).click(); await download;
   expect(await page.evaluate(() => window.exportedState.entries.map(e => e.kind).sort())).toEqual(["expense", "income", "transfer"]);
-  await page.getByRole("button", { name:"Второй", exact:true }).click();
+  await page.getByLabel("Счет обзора", { exact:true }).selectOption({label:"Второй"});
   await choosePeriod(page, "range", "2026-01-01", "2026-01-31");
   const scopedDownload = page.waitForEvent("download");
   await page.getByRole("button", { name:"Выгрузить XLSX", exact:true }).click(); await scopedDownload;
   expect(await page.evaluate(() => window.exportedState.entries.map(e=>e.kind))).toEqual(["transfer"]);
-  await page.getByRole("button", { name:"Все счета", exact:true }).click();
+  await page.getByLabel("Счет обзора", { exact:true }).selectOption("");
   await page.getByRole("link", { name: "Операции", exact: true }).click();
   await expect(page.locator(".entry")).toHaveCount(3);
   await page.reload(); await page.waitForFunction(() => window.__financeReady);
