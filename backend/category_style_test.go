@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 )
@@ -14,9 +15,11 @@ func TestCategoryStyleValidatesCachesAndSharesBudget(t *testing.T) {
 	a.openrouter = "mock"
 	var calls atomic.Int32
 	styles := []CategoryStyle{{"apple", "#123456"}, {"cake", "#654321"}, {"pizza", "#abcdef"}}
+	var proposed atomic.Value
+	proposed.Store(styles)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		respond(w, map[string]any{"choices": []any{map[string]any{"message": map[string]any{"tool_calls": []any{map[string]any{"function": map[string]any{"name": "suggest_category_styles", "arguments": string(jsonBytes(map[string]any{"suggestions": styles}))}}}}}}, "usage": map[string]any{"cost": 0.0001}})
+		respond(w, map[string]any{"choices": []any{map[string]any{"message": map[string]any{"tool_calls": []any{map[string]any{"function": map[string]any{"name": "suggest_category_styles", "arguments": string(jsonBytes(map[string]any{"suggestions": proposed.Load()}))}}}}}}, "usage": map[string]any{"cost": 0.0001}})
 	}))
 	defer provider.Close()
 	t.Setenv("OPENROUTER_URL", provider.URL)
@@ -43,7 +46,40 @@ func TestCategoryStyleValidatesCachesAndSharesBudget(t *testing.T) {
 	call(t, client, "POST", url, in, 400)
 	in.ID = newID()
 	in.Exclude = styles
+	second := call(t, client, "POST", url, in, 200)
+	var suggestions []CategoryStyle
+	if err := json.Unmarshal(second["suggestions"], &suggestions); err != nil || len(suggestions) != 3 {
+		t.Fatal("missing replacement suggestions", err)
+	}
+	for i, style := range suggestions {
+		if style.Icon != styles[i].Icon || !slices.Contains(in.Colors, style.Color) || slices.Contains(styles, style) || slices.Contains(suggestions[:i], style) {
+			t.Fatal("repeated or unavailable replacement", suggestions)
+		}
+	}
+	call(t, client, "POST", url, in, 200)
+	if calls.Load() != 2 {
+		t.Fatal("repeated styles should need one provider call and remain cached")
+	}
+	proposed.Store([]CategoryStyle{styles[0], styles[0], styles[0]})
+	in.ID = newID()
+	in.Exclude = nil
+	duplicates := call(t, client, "POST", url, in, 200)
+	if err := json.Unmarshal(duplicates["suggestions"], &suggestions); err != nil {
+		t.Fatal(err)
+	}
+	for i, style := range suggestions {
+		if style.Icon != "apple" || !slices.Contains(in.Colors, style.Color) || slices.Contains(suggestions[:i], style) {
+			t.Fatal("duplicate alternatives were not replaced", suggestions)
+		}
+	}
+	in.ID = newID()
+	in.Exclude = suggestions
 	call(t, client, "POST", url, in, 502)
+	proposed.Store([]CategoryStyle{{"apple", "#ffffff"}, styles[1], styles[2]})
+	in.ID = newID()
+	in.Exclude = nil
+	call(t, client, "POST", url, in, 502)
+	proposed.Store(styles)
 	in.ID = newID()
 	in.Exclude = nil
 	in.Icons[0].ID = "unknown"

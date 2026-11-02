@@ -184,10 +184,22 @@ func (a *App) categoryStyle(w http.ResponseWriter, r *http.Request) error {
 		return apiError{502, "ИИ вернул неверное оформление"}
 	}
 	seen := map[CategoryStyle]bool{}
-	for _, style := range out.Suggestions {
-		if !slices.Contains(ids, style.Icon) || !slices.Contains(in.Colors, style.Color) || slices.Contains(in.Exclude, style) || seen[style] {
+	for i, style := range out.Suggestions {
+		colorIndex := slices.Index(in.Colors, style.Color)
+		if !slices.Contains(ids, style.Icon) || colorIndex < 0 {
 			return apiError{502, "ИИ выбрал недоступное оформление"}
 		}
+		// Keep the semantic icon when the model repeats a pair; use another allowed color without a paid retry.
+		for offset := 0; offset < len(in.Colors); offset++ {
+			style.Color = in.Colors[(colorIndex+offset)%len(in.Colors)]
+			if !slices.Contains(in.Exclude, style) && !seen[style] {
+				break
+			}
+		}
+		if slices.Contains(in.Exclude, style) || seen[style] {
+			return apiError{502, "Для предложенного значка не осталось новых цветов. Попробуйте уточнить название"}
+		}
+		out.Suggestions[i] = style
 		seen[style] = true
 	}
 	encoded := jsonBytes(out)
