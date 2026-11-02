@@ -1,4 +1,4 @@
-import { initialState, cents, validateEntry, assistantContext } from "./model.js";
+import { initialState, cents, validateEntry, assistantContext, bufferBase64, base64Buffer } from "./model.js";
 const name =
   location.pathname === "/benchmark.html"
     ? "finance-benchmark-v1"
@@ -36,12 +36,12 @@ export function openDB() {
   });
   return connection;
 }
-const request = (r) =>
+export const request = (r) =>
   new Promise((resolve, reject) => {
     r.onsuccess = () => resolve(r.result);
     r.onerror = () => reject(r.error);
   });
-async function transaction(stores, fn, durability = "strict") {
+export async function transaction(stores, fn, durability = "strict") {
   const db = await openDB();
   const tx = db.transaction(stores, "readwrite", { durability });
   const done = new Promise((resolve, reject) => {
@@ -156,10 +156,12 @@ export async function markAISaved(id, bookId) {
   });
 }
 export async function reviewAssistant(id, bookId, message) {
-  return transaction(["meta"], async tx => {
+  return transaction(["meta","messages"], async tx => {
     const store = tx.objectStore("meta"), results = (await request(store.get("ai-results")))?.value || [];
     store.put({ id:"ai-results", value:results.map(x => x.id === id && x.bookId === bookId && !x.saved
       ? { ...x, result:{ ...x.result, action:"review", text:message } } : x) });
+    const result=results.find(x=>x.id===id&&x.bookId===bookId);
+    if(result?.scope)for(const m of await request(tx.objectStore("messages").index("scope").getAll(result.scope)))if(m.replyTo===id&&!m.deleted)tx.objectStore("messages").put({...m,text:message,result:{...m.result,action:"review",text:message}});
   });
 }
 const recordId = (entity, id) => `${entity}:${id}`;
@@ -228,11 +230,11 @@ function viewState(base, pending) {
 export async function save(entity, data, expectedBook) {
   return saveMany([{ entity, data }], expectedBook);
 }
-export async function saveAssistant(id, bookId, entries) {
-  return saveMany(entries.map(data => ({ entity:"entry", data })), bookId, undefined, id);
+export async function saveAssistant(id, bookId, entries, categories = []) {
+  return saveMany([...categories.map(data => ({entity:"category",data})),...entries.map(data => ({ entity:"entry", data }))], bookId, undefined, id);
 }
 export async function saveMany(items, expectedBook, imported, assistantID) {
-  return transaction(["meta", "base", "outbox"], async (tx) => {
+  return transaction(["meta", "base", "outbox", "messages"], async (tx) => {
     const settings = await request(tx.objectStore("meta").get("settings"));
     if (expectedBook && settings.value.bookId !== expectedBook)
       throw Error(
@@ -246,15 +248,22 @@ export async function saveMany(items, expectedBook, imported, assistantID) {
     if (assistantID) {
       results = (await request(metaStore.get("ai-results")))?.value || [];
       result = results.find(x => x.id === assistantID && x.bookId === expectedBook);
-      if (!result) throw Error("Задача больше не доступна. Начните новую");
+      if (!result || result.cancelled || (result.ownerId && result.ownerId!==settings.value.userId)) throw Error("Задача больше не доступна. Начните новую");
       marker = `ai-saved:${expectedBook}:${result.taskId || result.id}`;
       const saved = (await request(metaStore.get(marker)))?.value;
       if (result.saved || saved) return saved || { ids: result.result.entries.map(e => e.id), alreadyApplied:true };
-      if (!items.length || items.length > 50) throw Error("Нет операций для сохранения");
+      if ((!items.length && !result.result.category?.existingId) || items.length > 51) throw Error("Нет записей для сохранения");
       const state = viewState(snapshot ? [snapshot] : [], all);
-      for (const { data } of items) {
-        if (!uuid(data.id) || !result.result.entries.some(e => e.id === data.id)) throw Error("Операция не относится к задаче");
-        validateEntry(data, state);
+      for (const { entity, data } of items) {
+        if (!uuid(data.id)) throw Error("Неверный ID записи");
+        if (entity === "category") {
+          if (data.id!==result.result.category?.id || data.deleted || !data.name?.trim() || [...data.name.trim()].length>80 || !["expense","income"].includes(data.kind) || !/^#[0-9a-f]{6}$/i.test(data.color))throw Error("Проверьте категорию");
+          if(state.categories.some(c=>!c.deleted && c.id!==data.id && c.kind===data.kind && c.name.trim().toLocaleLowerCase()===data.name.trim().toLocaleLowerCase()))throw Error("Категория с таким названием уже существует");
+          state.categories.push(data);
+        } else {
+          if(entity!=="entry" || !result.result.entries.some(e=>e.id===data.id))throw Error("Операция не относится к задаче");
+          validateEntry(data,state);
+        }
       }
     }
     if (imported) {
@@ -274,6 +283,7 @@ export async function saveMany(items, expectedBook, imported, assistantID) {
         );
     }
     let order = Math.max(Date.now(), ...all.map((x) => x.order + 1));
+    const commandIDs=[];
     for (const { entity, data } of items) {
       if (!keyFor(entity) || typeof data?.id !== "string")
         throw Error("Неверная локальная запись");
@@ -315,14 +325,23 @@ export async function saveMany(items, expectedBook, imported, assistantID) {
           order: order++,
           status: "pending",
           sent: false,
+          ...(result?.contextMode==="explicit"?{taskId:result.taskId,requestId:result.id,scope:result.scope,ownerId:result.ownerId}:{}),
         };
       outbox.put(command);
       all.push(command);
+      commandIDs.push(command.id);
     }
     if (assistantID) {
       const ids = items.map(x => x.data.id), taskId = result.taskId || result.id;
       metaStore.put({ id:marker, value:{ ids, alreadyApplied:true } });
       metaStore.put({ id:"ai-results", value:results.map(x => x.bookId === expectedBook && (x.taskId || x.id) === taskId ? { ...x, saved:true, savedIDs:ids } : x) });
+      if(result.contextMode==="explicit") {
+        const groups=(await request(metaStore.get("ai-groups")))?.value || [];
+        groups.push({taskId,requestId:result.id,scope:result.scope,ownerId:result.ownerId,bookId:expectedBook,commandIDs});
+        metaStore.put({id:"ai-groups",value:groups});
+        const messages=tx.objectStore("messages");
+        for(const m of await request(messages.index("scope").getAll(result.scope)))if(m.taskId===taskId&&!m.deleted)messages.put({...m,localSaved:true,appliedIDs:ids});
+      }
       const key = "ai-context:" + expectedBook, context = (await request(metaStore.get(key)))?.value;
       if (context?.taskId === taskId) metaStore.put({ id:key, value:null });
       return { ids, alreadyApplied:false };
@@ -346,18 +365,28 @@ export async function prepareBatch(expectedBook) {
     );
     const selected = [],
       entities = new Set();
+    const groups=(await request(tx.objectStore("meta").get("ai-groups")))?.value || [];
+    const readyGroup=group=>group.bookId===settings.value.bookId && group.ownerId===settings.value.userId;
+    const selectGroup=group=>{
+      const commands=group.commandIDs.map(id=>all.find(c=>c.id===id));
+      if(commands.some(c=>!c || c.status!=="pending" || c.depends))return null;
+      for(const c of commands)store.put({...c,sent:true});
+      return {...group,commands:commands.map(c=>({id:c.id,entity:c.entity,base:c.base,data:c.data}))};
+    };
     for (const c of all) {
       const key = recordId(c.entity, c.data.id);
-      if (c.taskId || c.status !== "pending" || c.depends || entities.has(key)) continue;
+      if (c.status !== "pending" || c.depends || entities.has(key)) continue;
+      if(c.taskId){if(selected.length)break;const group=groups.find(g=>readyGroup(g)&&g.taskId===c.taskId);if(group){const batch=selectGroup(group);if(batch)return batch;}continue;}
       entities.add(key);
       store.put({ ...c, sent: true });
       selected.push({ id: c.id, entity: c.entity, base: c.base, data: c.data });
       if (selected.length === 100) break;
     }
+    if(!selected.length){const empty=groups.find(g=>readyGroup(g)&&g.commandIDs.length===0);if(empty)return selectGroup(empty);}
     return selected;
   });
 }
-export async function accept(snapshot, expectedBook) {
+export async function accept(snapshot, expectedBook, appliedTask) {
   return transaction(
     ["meta", "base", "outbox"],
     async (tx) => {
@@ -397,6 +426,10 @@ export async function accept(snapshot, expectedBook) {
           authRequired: false,
         },
       });
+      if(appliedTask){
+        const meta=tx.objectStore("meta"),groups=(await request(meta.get("ai-groups")))?.value || [];
+        meta.put({id:"ai-groups",value:groups.filter(g=>g.taskId!==appliedTask || g.bookId!==expectedBook)});
+      }
       // Confirmed snapshots can be downloaded again; unsent local edits keep strict durability.
     },
     "relaxed",
@@ -454,19 +487,29 @@ export async function switchBook(settings, snapshot, expectedBook) {
 }
 export async function backup() {
   const db = await openDB();
-  const tx = db.transaction(["base", "outbox", "meta"]);
-  const [base, outbox, meta] = await Promise.all([
+  const tx = db.transaction(["base", "outbox", "meta", "messages", "media"]);
+  const [base, outbox, meta, messages, media] = await Promise.all([
     request(tx.objectStore("base").getAll()),
     request(tx.objectStore("outbox").getAll()),
     request(tx.objectStore("meta").getAll()),
+    request(tx.objectStore("messages").getAll()),request(tx.objectStore("media").getAll()),
   ]);
+  const encode = async value => `data:${value.type};base64,${bufferBase64(value.data || await value.arrayBuffer())}`;
+  const attachments=[];
+  for(const record of media){
+    const {blob,wav,...row}=record;
+    if(wav)row.wavData=await encode(wav);
+    if(blob&&!record.uploaded)row.blobData=await encode(blob);
+    attachments.push(row);
+  }
   return {
-    format: "finance-backup-v2",
+    format: "finance-backup-v3",
     origin: location.origin,
     createdAt: new Date().toISOString(),
     base,
     outbox,
     meta,
+    messages,media:attachments,
   };
 }
 
@@ -484,7 +527,7 @@ export async function readBackup(file) {
 }
 function validateBackup(backup) {
   if (
-    !["finance-backup-v1", "finance-backup-v2"].includes(backup?.format) ||
+    !["finance-backup-v1", "finance-backup-v2", "finance-backup-v3"].includes(backup?.format) ||
     !Array.isArray(backup.base) ||
     !Array.isArray(backup.outbox) ||
     !Array.isArray(backup.meta) ||
@@ -565,7 +608,7 @@ function validateBackup(backup) {
       const audio = task.audio || input?.audio;
       if ((task.taskId && !uuid(task.taskId)) || (input?.taskId && !uuid(input.taskId)) ||
           (audio && (typeof audio !== "string" || audio.length > 2600000 || (audio.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(audio)))) ||
-          (output?.action && !["add","clarify","answer","review"].includes(output.action)) ||
+          (output?.action && !["add","clarify","answer","review","category"].includes(output.action)) ||
           (output?.question && (typeof output.question.text !== "string" || !Array.isArray(output.question.choices) || output.question.choices.length > 3 || output.question.choices.some(c => !uuid(c.categoryId) || typeof c.label !== "string"))))
         throw Error("Поврежденные данные задачи помощника");
     }
@@ -573,11 +616,28 @@ function validateBackup(backup) {
         (!uuid(value.taskId) || !Number.isFinite(value.updatedAt) || !Array.isArray(value.previous) || value.previous.length > 4 || value.previous.some(t => !["user","assistant"].includes(t.role) || typeof t.content !== "string")))
       throw Error("Поврежденный контекст помощника");
   }
+  if(backup.format==="finance-backup-v3"){
+    if(!Array.isArray(backup.messages)||!Array.isArray(backup.media))throw Error("Повреждённый архив переписки");
+    for(const records of [backup.messages,backup.media]){
+      if(records.length>100000 || new Set(records.map(m=>m?.key)).size!==records.length)throw Error("Повреждённые ключи переписки");
+      for(const m of records)if(typeof m.scope!=="string" || !uuid(m.id) || m.key!==`${m.scope}:${m.id}` || !Number.isFinite(Date.parse(m.createdAt)))throw Error("Повреждённое сообщение или аудио");
+    }
+    for(const m of backup.messages)if(!uuid(m.taskId) || !["user","assistant"].includes(m.role) || typeof m.text!=="string" || (m.transcript!=null&&typeof m.transcript!=="string") || !Number.isSafeInteger(m.seq)||m.seq<0 || (m.result && (typeof m.result.text!=="string" || !Array.isArray(m.result.entries))))throw Error("Повреждённое сообщение");
+    for(const m of backup.media)for(const key of ["blobData","wavData"])if(m[key]!=null && (typeof m[key]!=="string" || m[key].length>5700000 || !/^data:audio\/(?:webm|mp4|ogg|wav)(?:;[^,]*)?;base64,[A-Za-z0-9+/]*={0,2}$/.test(m[key])))throw Error("Повреждённая запись голоса");
+  }
+  const groups=backup.meta.find(m=>m.id==="ai-groups")?.value || [];
+  if(!Array.isArray(groups)||groups.some(g=>!uuid(g.taskId)||!uuid(g.requestId)||!uuid(g.bookId)||typeof g.scope!=="string"||!Array.isArray(g.commandIDs)||g.commandIDs.some(id=>!uuid(id))))throw Error("Повреждённая группа команд помощника");
   return rows;
 }
 export async function restore(backup) {
   const rows = validateBackup(backup);
-  await transaction(["base", "outbox", "meta"], (tx) => {
+  const attachments=(backup.media || []).map(m=>{
+    const {blobData,wavData,...record}=m;
+    const decode=text=>{const [prefix,bytes]=text.split(","),data=base64Buffer(bytes);return {data,size:data.byteLength,type:prefix.slice(5,prefix.lastIndexOf(";base64"))};};
+    if(blobData)record.blob=decode(blobData);if(wavData)record.wav=decode(wavData);return record;
+  });
+  await transaction(["base", "outbox", "meta", "messages", "media"], async (tx) => {
+    const meta=tx.objectStore("meta"),preserved=(await request(meta.getAll())).filter(m=>m.id.startsWith("chat:")||m.id.startsWith("chat-delete:")||m.id.startsWith("ai-saved:"));
     for (const name of ["base", "outbox", "meta"]) tx.objectStore(name).clear();
     tx.objectStore("base").put({ id: "snapshot", data: stateFromRows(rows) });
     for (const [store, items] of [
@@ -585,5 +645,25 @@ export async function restore(backup) {
       ["meta", backup.meta],
     ])
       for (const item of items) tx.objectStore(store).put(item);
+    for(const item of preserved){
+      const restored=backup.meta.find(m=>m.id===item.id);
+      if(!item.id.startsWith("chat:") || !restored || item.value.epoch>=restored.value.epoch)meta.put(item);
+    }
+    const messages=tx.objectStore("messages"),media=tx.objectStore("media");
+    for(const m of backup.messages || []){
+      const existing=await request(messages.get(m.key));
+      if(!existing || (!existing.deleted && existing.seq<m.seq))messages.put({...m,cachedAudio:!!backup.media?.find(a=>a.key===m.key&&(a.blobData||a.wavData))});
+    }
+    for(const record of attachments){
+      const m=await request(messages.get(record.key));if(m&&!m.deleted&&!await request(media.get(record.key)))media.put(record);
+    }
+    const groups=(await request(meta.get("ai-groups")))?.value || [],rejected=[];
+    for(const group of groups){const m=await request(messages.get(`${group.scope}:${group.requestId}`));if(m?.deleted||m?.status==="cancelled")rejected.push(group);}
+    if(rejected.length){
+      const ids=new Set(rejected.flatMap(g=>g.commandIDs)),all=await request(tx.objectStore("outbox").getAll());
+      let grew=true;while(grew){grew=false;for(const c of all)if(ids.has(c.depends)&&!ids.has(c.id)){ids.add(c.id);grew=true;}}
+      for(const id of ids)tx.objectStore("outbox").delete(id);
+      meta.put({id:"ai-groups",value:groups.filter(g=>!rejected.includes(g))});
+    }
   });
 }

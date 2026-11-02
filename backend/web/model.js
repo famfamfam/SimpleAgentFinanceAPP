@@ -144,6 +144,18 @@ export function assistantContext(turns) {
   while (bounded.length && encoder.encode(bounded.map(t => t.content).join("")).length > 8192) bounded.shift();
   return bounded;
 }
+export async function derivedID(seed,index) {
+  const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(seed+":"+String.fromCodePoint(index)));
+  const hex=[...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,"0")).join("").slice(0,32).split("");
+  hex[12]="4";hex[16]="8";const text=hex.join("");
+  return `${text.slice(0,8)}-${text.slice(8,12)}-${text.slice(12,16)}-${text.slice(16,20)}-${text.slice(20)}`;
+}
+export function bufferBase64(buffer) {
+  let text="";const bytes=new Uint8Array(buffer);
+  for(let i=0;i<bytes.length;i+=8192)text+=String.fromCharCode(...bytes.subarray(i,i+8192));
+  return btoa(text);
+}
+export const base64Buffer = text => Uint8Array.from(atob(text),x=>x.charCodeAt(0)).buffer;
 export function dayLabel(date) {
   return new Intl.DateTimeFormat("ru-RU", {
     day: "numeric",

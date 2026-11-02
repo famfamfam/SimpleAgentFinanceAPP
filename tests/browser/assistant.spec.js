@@ -67,7 +67,7 @@ async function connected(page, answer) {
   await page.route("**/api/**", async route => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/assistant")) return answer(route);
-    if (path.endsWith("/sync")) {
+    if (path.endsWith("/sync") || path.endsWith("/apply")) {
       const commands = route.request().postDataJSON()?.commands || [];
       for (const c of commands) {
         const key = { entry:"entries", category:"categories", account:"accounts" }[c.entity];
@@ -100,7 +100,7 @@ test("automatic entries and category buttons save once and clear task context", 
   await page.locator("#ai-text").fill("Мороженое 100");await page.getByRole("button",{name:"Отправить",exact:true}).click();
   await page.locator(".clarification-choices button").first().click();
   await expect(page.locator(".entry.just-added")).toBeVisible();
-  expect(inputs).toHaveLength(2);expect(inputs[1].previous).toEqual([]);
+  expect(inputs).toHaveLength(2);expect(inputs[1].previous).toBeUndefined();
   expect(inputs[0].time).toMatch(/^[0-2]\d:[0-5]\d$/);
   const entries=await page.evaluate(async()=>(await(await import("/db.js")).load()).state.entries);
   expect(entries.map(e=>e.time)).toEqual(inputs.map(i=>i.time));
@@ -145,6 +145,7 @@ test("a receipt always waits for review even when the provider suggests auto-add
     await db.enqueueAI({bookId:s.bookId,input:{id:crypto.randomUUID(),taskId:crypto.randomUUID(),mode:"auto",text:"Чек",image:"fixture",date:model.today(),accountId:model.initialState().accounts[0].id}});
     window.dispatchEvent(new Event("online"));
   });
+  await page.getByRole("button",{name:/Прежняя переписка/}).click();
   await expect(page.getByRole("button",{name:"Проверить и сохранить",exact:true})).toBeVisible();
   expect(await page.evaluate(async()=>(await(await import("/db.js")).load()).state.entries.length)).toBe(0);
   await page.getByRole("button",{name:"Проверить и сохранить",exact:true}).click();
@@ -153,18 +154,18 @@ test("a receipt always waits for review even when the provider suggests auto-add
   await expect(page.locator(".entry.just-added")).toBeVisible();
 });
 
-test("new task and inactivity clear model context without deleting messages",async({page})=>{
+test("independent statistics requests keep visible history without an automatic model context",async({page})=>{
   const inputs=[];
   await connected(page,async route=>{inputs.push(route.request().postDataJSON());await route.fulfill({json:{text:"Статистика",action:"answer",entries:[]}});});
   const send=async text=>{const count=inputs.length+1;await page.locator("#ai-text").fill(text);await page.getByRole("button",{name:"Отправить",exact:true}).click();await expect.poll(()=>inputs.length).toBe(count);await expect(page.locator(".assistant-result:not(.ai-queued)")).toHaveCount(count);};
   await send("Расходы за месяц");
-  expect(await page.evaluate(async()=>{const db=await import("/db.js");return (await db.meta("ai-context:"+(await db.meta("settings")).bookId)).time;})).toBeUndefined();
+  expect(await page.evaluate(async()=>{const db=await import("/db.js");return db.meta("ai-context:"+(await db.meta("settings")).bookId);})).toBeNull();
   await send("А за неделю?");
-  expect(inputs[1].previous).toHaveLength(2);
-  await page.getByRole("button",{name:"Новая задача",exact:true}).click();await send("Доходы за год");expect(inputs[2].previous).toEqual([]);
-  await page.evaluate(async()=>{const db=await import("/db.js"),key="ai-context:"+(await db.meta("settings")).bookId;await db.setMeta(key,{...await db.meta(key),updatedAt:Date.now()-31*60*1000});});
-  await send("Расходы за день");expect(inputs[3].previous).toEqual([]);
-  await expect(page.locator(".chat-task")).toHaveCount(4);
+  expect(inputs[1].previous).toBeUndefined();
+  await send("Доходы за год");await send("Расходы за день");
+  expect(inputs.every(input=>input.previous===undefined&&input.pendingTaskId===undefined)).toBe(true);
+  expect(new Set(inputs.map(input=>input.taskId)).size).toBe(4);
+  await expect(page.locator(".chat-message")).toHaveCount(8);
 });
 
 test("entering the assistant from a new operation starts a new task",async({page})=>{
@@ -177,8 +178,8 @@ test("entering the assistant from a new operation starts a new task",async({page
   await page.getByRole("button",{name:"Добавить через помощника",exact:true}).click();
   await expect(page.locator("#ai-text")).toContainText("37");
   await page.getByRole("button",{name:"Отправить",exact:true}).click();await expect.poll(()=>inputs.length).toBe(2);
-  expect(inputs[1].previous).toEqual([]);expect(inputs[1].taskId).not.toBe(inputs[0].taskId);
-  await expect(page.locator(".chat-task")).toHaveCount(2);
+  expect(inputs[1].previous).toBeUndefined();expect(inputs[1].taskId).not.toBe(inputs[0].taskId);
+  await expect(page.locator(".chat-message")).toHaveCount(4);
 });
 
 test("an invalid automatic proposal falls back to review without endless retries",async({page})=>{
@@ -191,7 +192,7 @@ test("an invalid automatic proposal falls back to review without endless retries
   await page.evaluate(()=>window.dispatchEvent(new Event("online")));expect(calls).toBe(1);
 });
 
-test("history limits completed tasks and audio while retaining an unfinished draft",async({page})=>{
+test("legacy queues retain their bounded local history and unfinished drafts",async({page})=>{
   await page.goto("/");await page.waitForFunction(()=>window.__financeReady);
   const counts=await page.evaluate(async()=>{
     const db=await import("/db.js"),s=await db.meta("settings");let first;

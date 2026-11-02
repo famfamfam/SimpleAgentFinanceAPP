@@ -207,6 +207,9 @@ func (a *App) user(r *http.Request) (identity, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return u, apiError{401, "Сессия завершена. Используйте ключ восстановления"}
 	}
+	if err == nil && r.Header.Get("X-Finance-User") != "" && r.Header.Get("X-Finance-User") != u.ID {
+		return u, apiError{409, "Пользователь изменился. Обновите экран перед отправкой"}
+	}
 	return u, err
 }
 func (a *App) cookie(w http.ResponseWriter, token string) {

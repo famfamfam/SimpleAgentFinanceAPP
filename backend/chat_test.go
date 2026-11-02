@@ -389,3 +389,35 @@ func TestChatAudioTranscriptUploadAndExpiry(t *testing.T) {
 	call(t, client, "POST", address+"/chat/delete", map[string]any{"ids": []string{in.ID}}, 200)
 	upload(original, 410)
 }
+
+func TestChatClearUUIDIsIdempotentAndIdentityIsBound(t *testing.T) {
+	_, address, client, _, _ := chatFixture(t, func(w http.ResponseWriter, r *http.Request) { chatAnswer(w, "Ответ") })
+	in := chatInput("Первое")
+	call(t, client, "POST", address+"/assistant", in, 200)
+	id := newID()
+	first := call(t, client, "POST", address+"/chat/delete", map[string]any{"clear": true, "id": id}, 200)
+	if string(first["epoch"]) != "1" {
+		t.Fatal("wrong epoch", first)
+	}
+	in = chatInput("После очистки")
+	in.ChatEpoch = 1
+	call(t, client, "POST", address+"/assistant", in, 200)
+	call(t, client, "POST", address+"/chat/delete", map[string]any{"clear": true, "id": id}, 200)
+	if page := readChat(t, client, address+"/chat"); len(page.Messages) != 2 || page.Epoch != 1 {
+		t.Fatal("clear retry removed new messages", page)
+	}
+	call(t, client, "POST", address+"/chat/delete", map[string]any{"clear": true, "id": newID()}, 200)
+	if page := readChat(t, client, address+"/chat"); len(page.Messages) != 0 || page.Epoch != 2 {
+		t.Fatal("second clear did not advance", page)
+	}
+	req, _ := http.NewRequest("GET", address+"/chat", nil)
+	req.Header.Set("X-Finance-User", newID())
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 409 {
+		t.Fatal("changed identity accepted", res.StatusCode)
+	}
+}

@@ -286,7 +286,11 @@ func (a *App) startChat(ctx context.Context, user, book string, in AssistantInpu
 		quotes = append(quotes, AssistantTurn{Role: role, Content: text})
 	}
 	if !exists {
-		if err = putChat(ctx, tx, user, book, ChatMessage{ID: in.ID, TaskID: in.TaskID, Role: "user", Text: in.Text, Audio: in.Audio != "", CreatedAt: in.SentAt, RequestHash: hash(string(jsonBytes(in)))}); err != nil {
+		text := in.Text
+		if text == "" && in.Image != "" {
+			text = "Фото чека"
+		}
+		if err = putChat(ctx, tx, user, book, ChatMessage{ID: in.ID, TaskID: in.TaskID, Role: "user", Text: text, Audio: in.Audio != "", CreatedAt: in.SentAt, RequestHash: hash(string(jsonBytes(in)))}); err != nil {
 			return pending, quotes, err
 		}
 	}
@@ -345,6 +349,7 @@ func (a *App) deleteChat(w http.ResponseWriter, r *http.Request) error {
 		IDs   []string `json:"ids"`
 		Clear bool     `json:"clear"`
 		Epoch int64    `json:"epoch"`
+		ID    string   `json:"id,omitempty"`
 	}
 	if err = body(r, &in); err != nil {
 		return err
@@ -357,6 +362,9 @@ func (a *App) deleteChat(w http.ResponseWriter, r *http.Request) error {
 			return bad("Неверное сообщение")
 		}
 	}
+	if in.ID != "" && (!in.Clear || !uuidPattern.MatchString(in.ID)) {
+		return bad("Неверный ID очистки")
+	}
 	tx, err := a.db.Begin(r.Context())
 	if err != nil {
 		return err
@@ -367,7 +375,24 @@ func (a *App) deleteChat(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if in.Clear && in.Epoch != epoch {
+	if in.Clear && in.ID != "" {
+		var kind string
+		err = tx.QueryRow(r.Context(), `SELECT request_id FROM assistant_tasks WHERE user_id=$1 AND book_id=$2 AND id=$3`, u.ID, book, in.ID).Scan(&kind)
+		if err == nil {
+			if kind != "clear-chat" {
+				return bad("ID очистки уже использован")
+			}
+			respond(w, map[string]any{"deleted": []string{}, "epoch": epoch})
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if _, err = tx.Exec(r.Context(), `INSERT INTO assistant_tasks(user_id,book_id,id,epoch,request_id,status) VALUES($1,$2,$3,$4,'clear-chat','applied')`, u.ID, book, in.ID, epoch); err != nil {
+			return err
+		}
+	}
+	if in.Clear && in.ID == "" && in.Epoch != epoch {
 		respond(w, map[string]any{"deleted": []string{}, "epoch": epoch})
 		return nil
 	}
@@ -375,6 +400,7 @@ func (a *App) deleteChat(w http.ResponseWriter, r *http.Request) error {
 		if _, err = tx.Exec(r.Context(), `UPDATE chat_heads SET epoch=epoch+1 WHERE user_id=$1 AND book_id=$2`, u.ID, book); err != nil {
 			return err
 		}
+		epoch++
 	}
 	rows, err := tx.Query(r.Context(), `SELECT id,task_id,COALESCE(NULLIF(body->>'replyTo',''),id) FROM chat_messages WHERE user_id=$1 AND book_id=$2 AND NOT deleted AND ($3 OR id=ANY($4)) ORDER BY id`, u.ID, book, in.Clear, in.IDs)
 	if err != nil {
@@ -396,19 +422,21 @@ func (a *App) deleteChat(w http.ResponseWriter, r *http.Request) error {
 	if err = rows.Err(); err != nil {
 		return err
 	}
+	taskIDs := []string{}
 	for task := range tasks {
-		if _, err = tx.Exec(r.Context(), `UPDATE assistant_tasks SET status='cancelled',context='{}' WHERE user_id=$1 AND book_id=$2 AND id=$3 AND status='open'`, u.ID, book, task); err != nil {
-			return err
-		}
-		if err = touchChatTask(r.Context(), tx, u.ID, book, task); err != nil {
-			return err
-		}
+		taskIDs = append(taskIDs, task)
 	}
-	for _, id := range ids {
-		if _, err = tx.Exec(r.Context(), `WITH n AS (UPDATE chat_heads SET seq=seq+1 WHERE user_id=$1 AND book_id=$2 RETURNING seq)
-			UPDATE chat_messages SET deleted=true,text='',transcript='',body='{}',seq=n.seq FROM n WHERE user_id=$1 AND book_id=$2 AND id=$3`, u.ID, book, id); err != nil {
-			return err
-		}
+	if _, err = tx.Exec(r.Context(), `UPDATE assistant_tasks SET status='cancelled',context='{}' WHERE user_id=$1 AND book_id=$2 AND id=ANY($3) AND status='open'`, u.ID, book, taskIDs); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(r.Context(), `WITH targets AS MATERIALIZED(
+		SELECT id,row_number() OVER(ORDER BY id) AS n FROM chat_messages WHERE user_id=$1 AND book_id=$2 AND task_id=ANY($3)),
+		head AS(UPDATE chat_heads SET seq=seq+(SELECT count(*) FROM targets) WHERE user_id=$1 AND book_id=$2 RETURNING seq)
+		UPDATE chat_messages m SET seq=head.seq-(SELECT count(*) FROM targets)+targets.n,
+		deleted=m.deleted OR m.id=ANY($4),text=CASE WHEN m.id=ANY($4) THEN '' ELSE m.text END,
+		transcript=CASE WHEN m.id=ANY($4) THEN '' ELSE m.transcript END,body=CASE WHEN m.id=ANY($4) THEN '{}'::jsonb ELSE m.body END
+		FROM head,targets WHERE m.user_id=$1 AND m.book_id=$2 AND m.id=targets.id`, u.ID, book, taskIDs, ids); err != nil {
+		return err
 	}
 	for _, id := range in.IDs {
 		found := false
@@ -439,7 +467,7 @@ func (a *App) deleteChat(w http.ResponseWriter, r *http.Request) error {
 	if err = tx.Commit(r.Context()); err != nil {
 		return err
 	}
-	respond(w, map[string]any{"deleted": ids})
+	respond(w, map[string]any{"deleted": ids, "epoch": epoch})
 	return nil
 }
 
@@ -456,7 +484,7 @@ func (a *App) applyAssistantTask(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	book, task := r.PathValue("book"), r.PathValue("task")
-	if !uuidPattern.MatchString(task) || !uuidPattern.MatchString(in.RequestID) || len(in.Commands) == 0 || len(in.Commands) > 51 {
+	if !uuidPattern.MatchString(task) || !uuidPattern.MatchString(in.RequestID) || len(in.Commands) > 51 {
 		return bad("Неверная группа команд помощника")
 	}
 	tx, err := a.db.Begin(r.Context())
@@ -506,6 +534,9 @@ func (a *App) applyAssistantTask(w http.ResponseWriter, r *http.Request) error {
 	var pending chatContext
 	if err = json.Unmarshal(raw, &pending); err != nil {
 		return err
+	}
+	if len(in.Commands) == 0 && (pending.Category == nil || pending.Category.ExistingID == "" || len(pending.Entries) > 0) {
+		return bad("Нет записей для сохранения")
 	}
 	allowed := map[string]bool{}
 	for _, e := range pending.Entries {

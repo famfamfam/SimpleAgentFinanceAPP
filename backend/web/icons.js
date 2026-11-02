@@ -1,4 +1,5 @@
 export const paths = {
+  play: "M8 4l13 8-13 8V4Z",
   search: "M21 21l-6-6M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14Z",
   filter: "M3 4h18l-7 8v7l-4 2v-9L3 4Z",
   apple:

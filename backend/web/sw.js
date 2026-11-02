@@ -8,6 +8,7 @@ const ASSETS = [
   "/icons.js",
   "/release.js",
   "/db.js",
+  "/chat-db.js",
   "/sync.js",
   "/manifest.webmanifest",
   "/icon.svg",

@@ -1,7 +1,8 @@
 import { APP_VERSION } from "./release.js";
 import { paths, iconNames, iconGroups } from "./icons.js";
 import * as db from "./db.js";
-import { api, sync } from "./sync.js";
+import * as chat from "./chat-db.js";
+import { api, sync, syncChat, loadChatAudio } from "./sync.js";
 import {
   initialState,
   cents,
@@ -17,6 +18,7 @@ import {
   colors,
   icons,
   periodRange, shiftPeriod, periodEntries,
+  derivedID,
 } from "./model.js";
 
 const root = document.querySelector("#app"),
@@ -50,6 +52,8 @@ let current,
   entryReturn = null,
   updateReady = false,
   applyingUpdate = false;
+let chatMessages=[],chatMore=false,chatLimit=50,chatScope="",selectedMessages=new Set(),selectingMessages=false,
+  quotedMessages=[],chatContext=null,legacyView=false,legacyRows=[],submittingAI=false,recordingDone,resolveRecording;
 const icon = (name, cls = "") =>
   `<svg class="svg ${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name] || paths.dots}"/></svg>`;
 const btn = (action, label, cls = "secondary", extra = "") =>
@@ -95,8 +99,19 @@ async function refresh() {
     entryReturn = (await db.meta("entry-draft:" + draftBook)) || null;
   }
   aiQueue = ((await db.meta("ai-queue")) || []).filter(x => x.bookId === current.settings.bookId);
+  aiQueue=aiQueue.filter(x=>!x.ownerId || x.ownerId===current.settings.userId);
   current.settings.aiPending = aiQueue.length;
   aiResults = (await db.meta("ai-results")) || [];
+  const scope=chat.scopeOf(current.settings);
+  if(chatScope!==scope){chatScope=scope;chatLimit=50;selectedMessages.clear();selectingMessages=false;quotedMessages=[];legacyView=false;}
+  if(view==="assistant"){
+    const page=await chat.messages(current.settings,chatLimit);chatMessages=page.messages;chatMore=page.more;
+    const context=await db.meta("ai-context:"+current.settings.bookId);
+    chatContext=context?.pending&&context.userId===current.settings.userId?context:null;
+    if(legacyView)legacyRows=await legacyMessages();
+    const quotes=await Promise.all(quotedMessages.map(m=>chat.message(current.settings,m.id)));
+    quotedMessages=quotes.filter(m=>m&&!m.deleted);
+  }
   render();
 }
 function selectedEntries(history = view === "entries") {
@@ -281,32 +296,173 @@ function catalogList(entity) {
 const audioURLs = new Map();
 let usedAudio;
 function voicePlayer(audio, key) {
-  if (!audio || typeof audio !== "string" || audio.length > 2600000 || (audio.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(audio))) return "";
+  if (!audio || (!(audio instanceof Blob) && (typeof audio !== "string" || audio.length > 2600000 || (audio.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(audio))))) return "";
   usedAudio?.add(key);
   let cached = audioURLs.get(key);
   if (cached?.audio !== audio) {
     if (cached) URL.revokeObjectURL(cached.url);
-    const bytes = Uint8Array.from(atob(audio), c => c.charCodeAt(0));
-    cached = { audio, url:URL.createObjectURL(new Blob([bytes], { type:"audio/wav" })) };
+    cached = { audio, url:URL.createObjectURL(audio instanceof Blob?audio:chat.base64Blob(audio)) };
     audioURLs.set(key,cached);
   }
-  return `<audio controls preload="metadata" src="${cached.url}" data-audio-key="${esc(key)}" aria-label="Прослушать голосовое сообщение"></audio>`;
+  return `<audio controls preload="none" src="${cached.url}" data-audio-key="${esc(key)}" aria-label="Прослушать голосовое сообщение"></audio>`;
 }
 function attachmentHTML() {
   if (recording) return `<div class="recording" role="status"><span class="record-dot"></span><strong>Идёт запись</strong> <time id="record-time">${Math.floor((Date.now()-recordingStarted)/1000)} с</time>${btn("ai-abort", icon("close"), "icon-button", 'aria-label="Отменить запись"')}</div>`;
   if (attachmentBusy) return '<p role="status">Обрабатываем вложение…</p>';
   if (!aiAttachment) return "";
-  return `<div class="audio-preview"><span>${esc(aiAttachment.label)}</span>${voicePlayer(aiAttachment.audio,"draft")}${btn("ai-clear", "Удалить", "text-button")}${aiAttachment.audio ? btn("ai-record", "Перезаписать", "text-button") : ""}</div>`;
+  return `<div class="audio-preview"><span>${esc(aiAttachment.label)}</span>${voicePlayer(aiAttachment.original || aiAttachment.audio,"draft")}${aiAttachment.error?`<p class="small">${esc(aiAttachment.error)}</p>${btn("ai-prepare","Повторить подготовку","text-button")}`:""}${btn("ai-clear", "Удалить", "text-button")}${aiAttachment.original || aiAttachment.audio ? btn("ai-record", "Перезаписать", "text-button") : ""}</div>`;
+}
+async function legacyMessages() {
+  const results=aiResults.filter(x=>x.bookId===current.settings.bookId&&x.contextMode!=="explicit");
+  const rows=[];
+  for(const x of results){
+    const createdAt=new Date(x.createdAt || Date.now()).toISOString(),taskId=x.taskId || x.id;
+    if(!x.deletedUser)rows.push({id:x.id,taskId,role:"user",text:x.prompt || "",audio:!!x.audio,legacyAudio:x.audio,transcript:x.result.transcript || "",createdAt,legacy:true,source:x});
+    if(!x.deletedReply)rows.push({id:await derivedID(x.id,100),taskId,role:"assistant",text:x.saved?"Операции добавлены":x.result.text,result:x.result,replyTo:x.id,createdAt,legacy:true,source:x,status:x.saved?"applied":x.importedScope?"cancelled":"legacy"});
+  }
+  for(const x of aiQueue.filter(x=>x.input.contextMode!=="explicit"))rows.push({id:x.input.id,taskId:x.input.taskId || x.input.id,role:"user",text:x.input.text,audio:!!x.input.audio,legacyAudio:x.input.audio,createdAt:new Date(x.createdAt || Date.now()).toISOString(),legacy:true,queued:true});
+  return rows.sort((a,b)=>a.createdAt.localeCompare(b.createdAt)|| (a.taskId===b.taskId?(a.role==="user"?-1:1):a.id.localeCompare(b.id)));
+}
+function messageTime(m) {
+  const date=new Date(m.createdAt);
+  return `<time datetime="${esc(m.createdAt)}" title="${esc(date.toLocaleString("ru-RU"))}">${m.legacy&&m.role==="assistant"?"Архив":date.toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"})}</time>`;
+}
+function messageAudio(m) {
+  if(!m.audio)return "";
+  if(m.legacyAudio)return voicePlayer(m.legacyAudio,m.id);
+  if(m.media?.available===false)return '<p class="small audio-expired">Срок хранения аудио истёк</p>';
+  const cached=audioURLs.get(m.key);
+  if(cached){usedAudio.add(m.key);return `<audio controls preload="none" src="${cached.url}" data-audio-key="${esc(m.key)}" aria-label="Прослушать голосовое сообщение"></audio>`;}
+  if(!navigator.onLine&&!m.cachedAudio)return '<p class="small">Аудио не скачано · нужен интернет</p>';
+  return btn("chat-play",icon("play")+"Прослушать","secondary chat-play",`data-id="${m.id}" aria-label="Прослушать голосовое сообщение"`);
+}
+function messageActions(m) {
+  const result=m.result;if(!result)return "";
+  const saved=aiResults.find(x=>x.id===m.replyTo&&x.scope===chatScope);
+  const cancelled=m.status==="cancelled"||saved?.cancelled;
+  const applied=m.status==="applied"||m.localSaved||saved?.saved;
+  const id=m.replyTo || m.source?.id;
+  if(cancelled)return m.legacy?'<p class="small spaced">Прежний результат · без повторного выполнения</p>':'<p class="small spaced">Задача отменена</p>';
+  if(applied)return `${btn("ai-review","Посмотреть операции","secondary spaced",`data-id="${esc(id)}"`)}<p class="small spaced">${result.category?"Категория подтверждена":"Операции добавлены"}</p>`;
+  if(result.category)return btn("ai-category","Выбрать оформление категории","secondary spaced",`data-id="${esc(id)}"`);
+  const choices=result.question?.choices || [];
+  let html=choices.length?`<div class="clarification-choices">${choices.map(c=>btn("ai-choice",esc(c.label),"secondary",`data-id="${esc(id)}" data-category="${esc(c.categoryId)}"`)).join("")}</div>`:"";
+  if(result.action==="clarify"&&chatContext?.taskId!==m.taskId)html+=btn("chat-continue","Ответить на уточнение","text-button spaced",`data-id="${m.id}"`);
+  if(result.entries?.length&&result.action!=="clarify")html+=`<p class="small spaced">${result.entries.length} операций${result.total?" · итог чека "+esc(result.total)+" ₽":""}</p>${btn("ai-review","Проверить и сохранить","secondary spaced",`data-id="${esc(id)}"`)}`;
+  return html;
+}
+function chatMessageHTML(m) {
+  const queued=aiQueue.find(x=>x.input.id===m.id),selected=selectedMessages.has(m.id);
+  const queueHTML=queued?`<div class="ai-queued"><p class="small" role="status">${esc(queued.error || (aiInFlight===m.id?(m.audio?"Отправляется голос · обрабатывается":"Обрабатывается"):queued.paused?"Отправка приостановлена":"В очереди"))}</p>${queued.error||queued.paused?btn("ai-retry","Повторить","text-button",`data-id="${m.id}"`):""}</div>`:"";
+  const body=m.role==="user"?`${m.text?`<p>${esc(m.text)}</p>`:""}${m.audio?`<span class="small">Голосовое сообщение</span>${messageAudio(m)}`:""}${m.transcript?`<p class="voice-transcript">${esc(m.transcript)}</p>`:""}${queueHTML}`:`<p>${esc(m.status==="applied"&&!m.result?.category&&m.result?.entries?.length?"Операции добавлены":m.text)}</p>${messageActions(m)}`;
+  return `<article class="chat-message ${m.role==="user"?"chat-user":"assistant-result"} ${selected?"message-selected":""}" data-message-id="${m.id}" aria-label="${m.role==="user"?"Ваше сообщение":"Ответ помощника"}">${selectingMessages?btn("chat-select",selected?"✓":"○","message-select",`data-id="${m.id}" aria-label="Выбрать сообщение" aria-pressed="${selected}"`):""}<div class="message-body">${body}</div><div class="message-meta">${messageTime(m)}${btn(selectingMessages?"chat-select":"chat-message-menu",icon("dots"),"icon-button",`data-id="${m.id}" aria-label="${selectingMessages?"Выбрать сообщение":"Действия с сообщением"}"`)}</div></article>`;
 }
 function assistantView() {
-  const results = aiResults.filter(x => x.bookId === current.settings.bookId);
-  const messages = [
-    ...results.map(x => ({ ...x, queued:false })),
-    ...aiQueue.map(x => ({ ...x, id:x.input.id, prompt:x.input.text, audio:x.input.audio, queued:true })),
-  ].sort((a,b) => (a.createdAt || 0) - (b.createdAt || 0));
-  const history = messages.map(x => `<div class="chat-task"><section class="chat-user"><p>${esc(x.prompt || (x.audio ? "Голосовое сообщение" : "Фото чека"))}</p>${voicePlayer(x.audio,x.id)}</section>${x.queued ? `<section class="assistant-result ai-queued"><p class="small">${esc(x.error || (aiInFlight === x.id ? (x.audio ? "Отправляется голос · обрабатывается" : "Обрабатывается") : x.paused ? "Отправка приостановлена" : "В очереди"))}</p><div class="row spaced">${x.error || x.paused ? btn("ai-retry", "Повторить", "secondary", `data-id="${esc(x.id)}"`) : ""}${btn("ai-cancel", "Убрать из очереди", "text-button", `data-id="${esc(x.id)}" ${aiInFlight === x.id ? "disabled" : ""}`)}</div></section>` : `<section class="assistant-result"><p>${esc(x.saved ? "Операции добавлены" : x.result.text)}</p>${!x.saved && x.result.question?.choices?.length ? `<div class="clarification-choices">${x.result.question.choices.map(c => btn("ai-choice", esc(c.label), "secondary", `data-id="${esc(x.id)}" data-category="${esc(c.categoryId)}"`)).join("")}</div>` : ""}${x.result.entries?.length && (x.saved || x.result.action !== "clarify") ? `<p class="small spaced">${x.result.entries.length} операций${x.result.total ? " · итог чека " + esc(x.result.total) + " ₽" : ""}</p>${btn("ai-review", x.saved ? "Посмотреть операции" : "Проверить и сохранить", "secondary spaced", `data-id="${esc(x.id)}"`)}` : ""}</section>`}</div>`).join("");
-  return `<div class="assistant"><div class="chat-heading"><h1>Помощник</h1>${btn("ai-new-task", icon("plus") + "Новая задача", "text-button")}</div>${entryReturn ? `<aside class="draft-banner"><span>Черновик операции сохранён</span>${btn("entry-return", "Назад к операции", "secondary")}</aside>` : ""}<div class="chat-messages" role="log" aria-label="Сообщения помощника">${messages.length ? history : `<div class="assistant-intro"><span class="brand-mark">✧</span><h2>Расскажите, что потратили</h2><p class="small">Текст или голос — помощник добавит понятную операцию или уточнит детали. Чек проверите перед сохранением.</p><div class="suggestions">${["Вчера продукты 850 рублей", "Сколько потратили на кафе в этом месяце?"].map(x => btn("suggestion",esc(x),"pill",`data-text="${esc(x)}"`)).join("")}</div></div>`}</div>${!current.settings.connected ? '<p class="small">Подключите синхронизацию в настройках для работы помощника. Без сети запрос останется в очереди.</p>' : ""}<form id="ai-form" class="ai-input"><div id="ai-attachment" class="attachment">${attachmentHTML()}</div><label hidden for="ai-text">Сообщение помощнику</label><div class="ai-compose-row ai-tools">${btn("ai-photo", icon("photo"), "icon-button", 'aria-label="Приложить фото чека"')}<textarea rows="1" id="ai-text" placeholder="Сообщение…" maxlength="4096">${esc(aiText)}</textarea>${btn(recording ? "ai-stop" : "ai-record", icon(recording ? "stop" : "mic"), `icon-button ${recording ? "record-stop" : ""}`, `aria-label="${recording ? "Остановить запись" : "Записать голос"}" aria-pressed="${!!recording}"`)}<button class="primary icon-button" type="submit" aria-label="Отправить">${icon("arrowUp")}</button></div><p class="small" id="ai-status">${aiQueue.length ? `Запросов в очереди: ${aiQueue.length}` : ""}</p></form></div>`;
+  const rows=legacyView?legacyRows:chatMessages;
+  let lastDay="";
+  const history=rows.map(m=>{
+    const date=new Date(m.createdAt),key=date.toLocaleDateString("ru-RU");
+    const divider=key!==lastDay?`<div class="chat-date">${esc(date.toLocaleDateString("ru-RU",{day:"numeric",month:"long",year:"numeric"}))}</div>`:"";lastDay=key;
+    return divider+chatMessageHTML(m);
+  }).join("");
+  const legacyCount=aiResults.filter(x=>x.bookId===current.settings.bookId&&x.contextMode!=="explicit").length+aiQueue.filter(x=>x.input.contextMode!=="explicit").length;
+  const selection=selectingMessages?`<div class="chat-selection" role="toolbar" aria-label="Действия с выбранными сообщениями"><span>Выбрано: ${selectedMessages.size}</span>${btn("chat-quote","Цитировать","text-button",selectedMessages.size?"":"disabled")}${btn("chat-copy","Копировать","text-button",selectedMessages.size?"":"disabled")}${btn("chat-delete","Удалить","text-button",selectedMessages.size?"":"disabled")}${btn("chat-selection-close",icon("close"),"icon-button",'aria-label="Закончить выбор"')}</div>`:"";
+  const quotes=quotedMessages.length?`<div class="composer-quotes">${quotedMessages.map(m=>`<div class="composer-quote"><div><strong>${m.role==="user"?"Вы":"Помощник"}</strong><p>${esc(chat.quoteText(m))}</p></div>${btn("chat-unquote",icon("close"),"icon-button",`data-id="${m.id}" aria-label="Убрать цитату"`)}</div>`).join("")}</div>`:"";
+  return `<div class="assistant"><div class="chat-heading"><h1>${legacyView?"Прежняя переписка":"Помощник"}</h1>${btn("chat-menu",icon("dots"),"icon-button",'aria-label="Меню переписки"')}</div>${selection}${legacyView?`<aside class="draft-banner"><span>Сохранена на этом устройстве</span>${btn("chat-current","Вернуться","text-button")}${current.settings.connected?btn("chat-import","Перенести в личную историю","text-button"):""}</aside>`:legacyCount?btn("chat-legacy",`Прежняя переписка · ${legacyCount}`,"text-button legacy-link"):""}${entryReturn&&!selectingMessages?`<aside class="draft-banner"><span>Черновик операции сохранён</span>${btn("entry-return","Назад к операции","text-button")}</aside>`:""}<div class="chat-messages" role="log" aria-label="Сообщения помощника">${!legacyView&&chatMore?btn("chat-older","Предыдущие сообщения","text-button chat-older"):""}${rows.length?history:`<div class="assistant-intro"><span class="brand-mark">✧</span><h2>Расскажите, что потратили</h2><p class="small">Текст или голос — помощник добавит понятную операцию или уточнит детали. Чек проверите перед сохранением.</p><div class="suggestions">${["Вчера продукты 850 рублей","Сколько потратили на кафе в этом месяце?"].map(x=>btn("suggestion",esc(x),"pill",`data-text="${esc(x)}"`)).join("")}</div></div>`}</div>${!current.settings.connected?'<p class="small">Подключите синхронизацию в настройках для работы помощника. Без сети запрос останется в очереди.</p>':""}<form id="ai-form" class="ai-input">${!legacyView&&chatContext?`<div class="pending-context"><span>Ответ на уточнение</span>${btn("chat-detach",icon("close"),"icon-button",'aria-label="Начать независимый запрос"')}</div>`:""}${quotes}<div id="ai-attachment" class="attachment">${attachmentHTML()}</div><label hidden for="ai-text">Сообщение помощнику</label><div class="ai-compose-row ai-tools">${btn("ai-photo",icon("photo"),"icon-button",'aria-label="Приложить фото чека"')}<textarea rows="1" id="ai-text" placeholder="Сообщение…" maxlength="4096">${esc(aiText)}</textarea>${btn(recording?"ai-stop":"ai-record",icon(recording?"stop":"mic"),`icon-button ${recording?"record-stop":""}`,`aria-label="${recording?"Остановить запись":"Записать голос"}" aria-pressed="${!!recording}"`)}<button class="primary icon-button" type="submit" aria-label="Отправить" ${submittingAI?"disabled":""}>${icon("arrowUp")}</button></div><p class="small" id="ai-status">${submittingAI&&attachmentBusy?"Подготовка голоса…":aiQueue.length?`Запросов в очереди: ${aiQueue.length}`:""}</p></form></div>`;
 }
+
+const displayedMessage=id=>(legacyView?legacyRows:chatMessages).find(m=>m.id===id);
+async function selectedChatMessages(id) {
+  const ids=id?[id]:[...selectedMessages];
+  const rows=await Promise.all(ids.map(async key=>displayedMessage(key)||await chat.message(current.settings,key)));
+  return rows.filter(m=>m&&!m.deleted);
+}
+function chatMenu() {
+  modal("Переписка",`<div class="stack">${btn("chat-select-mode","Выбрать сообщения")}${btn("chat-clear-history","Очистить переписку","danger")}${legacyView?btn("chat-current","Вернуться к помощнику"):btn("chat-legacy","Прежняя локальная переписка")}</div><p class="small spaced">История личная. Другие участники книги её не видят. В контекст идут только ваши цитаты и текущее уточнение.</p>`);
+}
+function chatMessageMenu(id) {
+  const m=displayedMessage(id);if(!m)return;
+  modal("Сообщение",`<div class="stack">${btn("chat-quote","Цитировать","secondary",`data-id="${id}" ${m.legacy||!chat.quoteText(m)?"disabled":""}`)}${btn("chat-copy","Скопировать","secondary",`data-id="${id}" ${!chat.quoteText(m)?"disabled":""}`)}${btn("chat-select","Выбрать","secondary",`data-id="${id}"`)}${btn("chat-delete","Удалить","danger",`data-id="${id}"`)}</div>${m.legacy?'<p class="small spaced">Для цитирования перенесите прежнюю переписку в личную историю.</p>':m.audio&&!chat.quoteText(m)?'<p class="small spaced">Голос без расшифровки можно прослушать или удалить.</p>':""}`);
+}
+async function quoteMessages(id) {
+  const chosen=await selectedChatMessages(id);
+  if(chosen.some(m=>m.legacy))throw Error("Сначала перенесите прежнюю переписку в личную историю");
+  const next=[...new Map([...quotedMessages,...chosen].map(m=>[m.id,m])).values()];chat.checkQuotes(next);
+  quotedMessages=next;selectedMessages.clear();selectingMessages=false;dialog.close();render();document.querySelector("#ai-text")?.focus();
+}
+async function copyMessages(id) {
+  const rows=(await selectedChatMessages(id)).sort((a,b)=>a.createdAt.localeCompare(b.createdAt));
+  const text=rows.filter(m=>chat.quoteText(m)).map(m=>`${m.role==="user"?"Вы":"Помощник"} · ${new Date(m.createdAt).toLocaleString("ru-RU")}\n${chat.quoteText(m)}`).join("\n\n");
+  if(!text)throw Error("В выбранных сообщениях нет текста");
+  await navigator.clipboard.writeText(text);dialog.close();toast("Текст скопирован");
+}
+async function deleteMessages(ids,clear=false) {
+  const settings={...current.settings},legacy=legacyView;
+  modal(clear?"Очистить переписку?":"Удалить сообщения?",`<form><p>${clear?"Будут удалены сообщения этой книги":"Выбрано сообщений: "+ids.length}${legacy?" на этом устройстве":" на всех ваших устройствах"}. Незавершённые запросы отменятся.</p><p class="small spaced">Уже сохранённые операции и категории останутся в книге.</p><p class="form-error"></p><div class="form-actions">${btn("close","Отмена")}<button type="submit" class="danger">Удалить</button></div></form>`,async()=>{
+    if(legacy){
+      const selected=new Set(ids),rows=legacyRows.filter(m=>clear||selected.has(m.id));
+      await db.transaction(["meta"],async tx=>{
+        const s=tx.objectStore("meta"),results=(await db.request(s.get("ai-results")))?.value || [];
+        const next=results.map(x=>{
+          if(x.bookId!==settings.bookId || x.contextMode==="explicit")return x;
+          const user=rows.some(m=>m.id===x.id),reply=rows.some(m=>m.replyTo===x.id);
+          return {...x,...(user?{deletedUser:true,prompt:"",audio:undefined}:{}),...(reply?{deletedReply:true}:{}),manual:true};
+        }).filter(x=>!x.deletedUser||!x.deletedReply);
+        s.put({id:"ai-results",value:next});
+        const queue=(await db.request(s.get("ai-queue")))?.value || [];
+        s.put({id:"ai-queue",value:queue.filter(x=>x.bookId!==settings.bookId || x.input.contextMode==="explicit" || (!clear&&!selected.has(x.input.id)))});
+      });
+    }else await chat.remove(settings,ids,clear);
+    selectedMessages.clear();selectingMessages=false;quotedMessages=quotedMessages.filter(m=>!clear&&!ids.includes(m.id));
+    dialog.close();await refresh();backgroundSync();toast("Переписка обновлена");
+  });
+}
+async function ensureAssistant(id) {
+  const scope=chat.scopeOf(current.settings);
+  let saved=aiResults.find(x=>x.id===id&&x.bookId===current.settings.bookId&&(!x.ownerId||x.ownerId===current.settings.userId));
+  if(saved)return saved;
+  const m=await chat.message(current.settings,await derivedID(id,100));
+  if(!m?.result||m.deleted||m.status==="cancelled")throw Error("Задача больше не доступна");
+  saved={id,taskId:m.taskId,bookId:current.settings.bookId,ownerId:current.settings.userId,scope,contextMode:"explicit",manual:true,result:m.result,saved:m.status==="applied",savedIDs:m.appliedIDs || []};
+  await db.transaction(["meta"],async tx=>{const s=tx.objectStore("meta"),all=(await db.request(s.get("ai-results")))?.value || [];if(!all.some(x=>x.id===id&&x.scope===scope))s.put({id:"ai-results",value:[...all,saved]});});
+  aiResults=(await db.meta("ai-results")) || [];return saved;
+}
+async function continueTask(id) {
+  const m=displayedMessage(id);
+  if(!m?.result||m.deleted||m.status==="cancelled"||m.status==="applied")throw Error("Эта задача уже завершена");
+  const saved=await ensureAssistant(m.replyTo),original=await chat.message(current.settings,m.replyTo),date=new Date(original?.createdAt || m.createdAt);
+  const first=m.result.entries?.[0];
+  await db.transaction(["meta"],tx=>{
+    const s=tx.objectStore("meta");s.put({id:"ai-context:"+current.settings.bookId,value:{taskId:m.taskId,requestId:saved.id,userId:current.settings.userId,pending:true,updatedAt:Date.now(),previous:[],date:first?.date || `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,"0")}-${String(date.getDate()).padStart(2,"0")}`,time:first?.time || `${String(date.getHours()).padStart(2,"0")}:${String(date.getMinutes()).padStart(2,"0")}`,accountId:first?.accountId,receipt:!!m.result.receipt}});
+    s.put({id:"ai-active:"+chatScope,value:m.taskId});
+  });
+  await refresh();document.querySelector("#ai-text")?.focus();
+}
+async function olderMessages() {
+  if(olderMessages.busy)return;olderMessages.busy=true;
+  const log=document.querySelector(".chat-messages"),height=log?.scrollHeight || 0,top=log?.scrollTop || 0;
+  try {chatLimit+=50;await refresh();const next=document.querySelector(".chat-messages");if(next)next.scrollTop=top+next.scrollHeight-height;}
+  finally {olderMessages.busy=false;}
+}
+async function importLegacyHistory() {
+  const settings={...current.settings},scope=chat.scopeOf(settings),rows=await legacyMessages();
+  if(!settings.connected||!navigator.onLine)throw Error("Для переноса переписки подключитесь к серверу");
+  modal("Перенести прежнюю переписку?",`<form><p>Сохранившиеся на этом устройстве сообщения за последние 90 дней попадут в вашу личную историю этой книги. Старые задачи не выполнятся повторно.</p><p class="small spaced">Проверьте, что это ваша переписка: прежний архив не содержит ID владельца.</p><p class="form-error"></p><div class="form-actions">${btn("close","Отмена")}<button type="submit" class="primary">Перенести</button></div></form>`,async()=>{
+    const head=await chat.state(settings),recent=rows.filter(m=>Date.now()-Date.parse(m.createdAt)<90*86400000&&!m.queued);
+    const wire=recent.map(m=>({id:m.id,taskId:m.taskId,role:m.role,text:m.text,transcript:m.transcript || "",createdAt:m.createdAt,audio:m.audio || false,...(m.result?{result:{...m.result,transcript:undefined},replyTo:m.replyTo}:{} )}));
+    for(let i=0;i<wire.length;i+=50)await api(`/api/books/${settings.bookId}/chat/import`,{epoch:head.epoch,messages:wire.slice(i,i+50)},undefined,settings.userId);
+    await chat.accept(settings,await api(`/api/books/${settings.bookId}/chat`,undefined,undefined,settings.userId));
+    const uploaded=new Set();
+    for(const m of recent)if(m.legacyAudio&&Date.now()-Date.parse(m.createdAt)<30*86400000){
+      const response=await fetch(`/api/books/${settings.bookId}/chat/media/${m.id}`,{method:"PUT",headers:{"Content-Type":"audio/wav","X-Finance-User":settings.userId},body:chat.base64Blob(m.legacyAudio),credentials:"same-origin",signal:AbortSignal.timeout(20000)});
+      if(!response.ok)throw Error("Текст перенесён, но аудио пока не удалось загрузить. Повторите перенос позже");
+      uploaded.add(m.id);
+    }
+    await db.transaction(["meta"],async tx=>{const s=tx.objectStore("meta"),all=(await db.request(s.get("ai-results")))?.value || [];s.put({id:"ai-results",value:all.map(x=>x.bookId===settings.bookId&&x.contextMode!=="explicit"?{...x,manual:true,importedScope:scope,...(uploaded.has(x.id)?{audio:undefined}:{})}:x)});});
+    dialog.close();legacyView=false;await refresh();syncChat().catch(fail);toast("Переписка перенесена");
+  });
+}
+
 function headerHTML(status, offline) {
   if (view === "entries") return `<header class="topbar entries-header"><h1>Операции</h1><div class="row"><span class="status" aria-label="${esc(status)}" title="${esc(status)}"><i class="dot ${offline || current.pending.length ? "offline" : ""}"></i></span>${btn("sync",icon("sync"),"icon-button",'aria-label="Синхронизировать"')}${current.settings.revoked ? "" : btn("new-entry",icon("plus"),"icon-button entry-add",'aria-label="Добавить"')}</div></header>`;
   if (view !== "overview") return `<header class="topbar"><div class="brand"><img class="app-icon" src="/icon.svg" width="36" height="36" alt=""><span>Финансы</span></div><div class="row"><span class="status"><i class="dot ${offline || current.pending.length ? "offline" : ""}"></i>${status}</span>${btn("sync",icon("sync"),"icon-button",'aria-label="Синхронизировать"')}</div></header>`;
@@ -578,7 +734,7 @@ function entryForm(entry, restored) {
         if (current.settings.bookId !== bookId) throw Error("Книга изменилась. Откройте операцию заново");
         remember();
         entryReturn = { draft, expanded };
-        await db.setMeta("ai-context:" + bookId, null);
+        await chat.detach(current.settings);
         await db.setMeta("entry-draft:" + bookId, entryReturn);
         if (!aiText.trim() && (draft.amount || draft.note)) {
           aiText = `${draft.kind === "income" ? "Доход" : draft.kind === "transfer" ? "Перевод" : "Расход"} ${draft.amount ? draft.amount + " ₽" : ""} ${draft.note}`.trim().slice(0, 4096);
@@ -1496,19 +1652,21 @@ async function processAI() {
   if (processAI.busy || !navigator.onLine || !current.settings.connected || current.settings.revoked) return;
   processAI.busy = true;
   try {
-    const unsaved = ((await db.meta("ai-results")) || []).filter(x => x.contextMode!=="explicit" && x.bookId===current.settings.bookId && !x.saved && x.result.action==="add" && !x.result.receipt);
+    if(await chat.pendingDeletion(current.settings))return;
+    const unsaved = ((await db.meta("ai-results")) || []).filter(x => !x.manual && !x.cancelled && (!x.ownerId || x.ownerId===current.settings.userId) && x.bookId===current.settings.bookId && !x.saved && x.result.action==="add" && !x.result.receipt);
     for (const saved of unsaved) {
       try { await finishAssistant(saved,saved.result.entries); }
       catch(error) { await db.reviewAssistant(saved.id, saved.bookId, "Проверьте перед сохранением: " + error.message); fail(error); }
     }
     const queue = (await db.meta("ai-queue")) || [];
     for (const item of queue) {
-      if (item.input.contextMode === "explicit" || item.bookId !== current.settings.bookId || item.paused || item.retryAt > Date.now()) continue;
+      if ((item.ownerId && item.ownerId!==current.settings.userId) || item.bookId !== current.settings.bookId || item.paused || item.retryAt > Date.now()) continue;
       aiInFlight = item.input.id; await refresh();
+      const progress=setTimeout(()=>syncChat().catch(()=>{}),500);
       try {
-        const response = await api(`/api/books/${item.bookId}/assistant`, item.input);
-        if (item.input.image || item.receipt) { response.receipt = true; response.action = "review"; }
-        aiResults = await db.completeAI(item, response);
+        const response = await api(`/api/books/${item.bookId}/assistant`, item.input.contextMode==="explicit"?await chat.inputFor(item):item.input,undefined,item.ownerId || current.settings.userId);
+        if (item.input.image || item.receipt) { response.receipt = true; if(!response.category)response.action = "review"; }
+        aiResults = item.input.contextMode==="explicit"?await chat.complete(item,response):await db.completeAI(item, response);
         const saved = aiResults.find(x=>x.id===item.input.id && x.bookId===item.bookId);
         if (saved && !saved.saved && response.action === "add" && !response.receipt) {
           try { await finishAssistant(saved,response.entries); } catch (error) {
@@ -1517,6 +1675,7 @@ async function processAI() {
           }
         }
       } catch (error) {
+        if(error.status===410&&item.input.contextMode==="explicit") {await chat.cancelTask({userId:item.ownerId,bookId:item.bookId},item.input.taskId);await db.editAI(item.input.id,item.bookId,null);await refresh();continue;}
         const attempts = (item.attempts || 0) + 1;
         const permanent = [400, 401, 403, 413, 422].includes(error.status);
         await db.editAI(item.input.id, item.bookId, {
@@ -1524,14 +1683,14 @@ async function processAI() {
           retryAt: Date.now() + Math.max(30000 * 2 ** (attempts - 1), (error.retryAfter || 0) * 1000), error: error.message || "Не удалось отправить запрос",
         });
         aiInFlight = ""; await refresh(); break;
-      } finally { aiInFlight = ""; }
+      } finally { clearTimeout(progress);aiInFlight = ""; }
       await refresh();
     }
   } finally { processAI.busy = false; }
 }
 async function aiReview(id, asOne = false) {
   const bookId = current.settings.bookId;
-  const saved = aiResults.find((x) => x.id === id);
+  const saved = await ensureAssistant(id);
   if (!saved || saved.bookId !== current.settings.bookId) return;
   if (saved.saved) {
     await revealEntries(saved.savedIDs || saved.result.entries.map(e=>e.id),bookId);
@@ -1635,127 +1794,66 @@ async function imageAttachment(file) {
     throw Error(error.name === "InvalidStateError" ? "Не удалось прочитать фото. Выберите JPEG или PNG" : error.message);
   } finally { attachmentBusy = false; if (view === "assistant") render(); }
 }
+async function prepareVoice(original) {
+  let context;
+  try {
+    context=new AudioContext();
+    const decoded=await context.decodeAudioData(await original.arrayBuffer());
+    if(decoded.duration<=0||decoded.duration>60)throw Error("Запись должна быть не длиннее минуты");
+    const offline=new OfflineAudioContext(1,Math.ceil(decoded.duration*16000),16000),source=offline.createBufferSource();
+    source.buffer=decoded;source.connect(offline.destination);source.start();
+    const mono=await offline.startRendering(),samples=mono.getChannelData(0),buffer=new ArrayBuffer(44+samples.length*2),data=new DataView(buffer);
+    const text=(offset,value)=>[...value].forEach((c,i)=>data.setUint8(offset+i,c.charCodeAt(0)));
+    text(0,"RIFF");data.setUint32(4,buffer.byteLength-8,true);text(8,"WAVEfmt ");data.setUint32(16,16,true);
+    data.setUint16(20,1,true);data.setUint16(22,1,true);data.setUint32(24,16000,true);data.setUint32(28,32000,true);
+    data.setUint16(32,2,true);data.setUint16(34,16,true);text(36,"data");data.setUint32(40,samples.length*2,true);
+    samples.forEach((s,i)=>data.setInt16(44+i*2,Math.max(-1,Math.min(1,s))*32767,true));
+    return {audio:chat.bufferBase64(buffer),original,label:`Голос · ${Math.ceil(decoded.duration)} сек.`};
+  } finally {if(context&&context.state!=="closed")await context.close().catch(()=>{});}
+}
+let recordingStream;
+function stopVoice() {
+  if(recording?.state==="recording")recording.stop();
+  recordingStream?.getTracks().forEach(track=>track.stop());
+}
 async function recordAudio() {
-  if (recording) {
-    recording.stop();
-    return;
-  }
-  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder)
-    throw Error("Запись недоступна. Используйте диктовку клавиатуры или текст");
-  if (attachmentBusy) throw Error("Дождитесь обработки вложения");
-  attachmentBusy = true;
-  const bookId = current.settings.bookId;
-  let stream, recorder;
+  if(recording){stopVoice();return;}
+  if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder)throw Error("Запись недоступна. Используйте диктовку клавиатуры или текст");
+  if(attachmentBusy||submittingAI)throw Error("Дождитесь обработки вложения");
+  attachmentBusy=true;
+  const bookId=current.settings.bookId;let stream,recorder;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    if (bookId !== current.settings.bookId || document.hidden || view !== "assistant") {
-      stream.getTracks().forEach(track => track.stop());
-      return;
-    }
-    recorder = new MediaRecorder(stream);
-  } catch (error) {
-    stream?.getTracks().forEach(track => track.stop());
-    throw Error(error.name === "NotAllowedError" ? "Разрешите доступ к микрофону в настройках браузера или используйте диктовку клавиатуры" : "Не удалось включить микрофон");
-  } finally { attachmentBusy = false; }
-  const chunks = [];
-  recording = recorder;
-  recordingStarted = Date.now(); cancelRecording = false; aiAttachment = null;
-  clearInterval(recordingTimer);
-  recordingTimer = setInterval(() => {
-    const time = document.querySelector("#record-time");
-    if (time) time.textContent = Math.floor((Date.now()-recordingStarted)/1000) + " с";
-  }, 1000);
-  const timeout = setTimeout(
-    () => recorder.state === "recording" && recorder.stop(),
-    55000,
-  );
-  recorder.ondataavailable = (event) => chunks.push(event.data);
-  recorder.onstop = async () => {
-    clearTimeout(timeout);
-    clearInterval(recordingTimer);
-    stream.getTracks().forEach((t) => t.stop());
-    recording = null;
-    attachmentBusy = true;
-    let context;
+    stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    if(bookId!==current.settings.bookId||document.hidden||view!=="assistant"){stream.getTracks().forEach(t=>t.stop());return;}
+    recorder=new MediaRecorder(stream);
+  } catch(error){stream?.getTracks().forEach(t=>t.stop());throw Error(error.name==="NotAllowedError"?"Разрешите доступ к микрофону в настройках браузера или используйте диктовку клавиатуры":"Не удалось включить микрофон");}
+  finally {attachmentBusy=false;}
+  const chunks=[];
+  recording=recorder;recordingStream=stream;recordingStarted=Date.now();cancelRecording=false;aiAttachment=null;
+  recordingDone=new Promise(resolve=>{resolveRecording=resolve;});
+  const done=resolveRecording;
+  recordingTimer=setInterval(()=>{const time=document.querySelector("#record-time");if(time)time.textContent=Math.floor((Date.now()-recordingStarted)/1000)+" с";},1000);
+  const timeout=setTimeout(stopVoice,55000);
+  const release=()=>{clearTimeout(timeout);clearInterval(recordingTimer);stream.getTracks().forEach(t=>t.stop());recording=null;recordingStream=null;};
+  recorder.ondataavailable=event=>{if(event.data.size)chunks.push(event.data);};
+  recorder.onstop=async()=>{
+    release();attachmentBusy=true;
     try {
-      if (cancelRecording) return;
-      context = new AudioContext();
-      const
-        decoded = await context.decodeAudioData(
-          await new Blob(chunks, { type: recorder.mimeType }).arrayBuffer(),
-        );
-      const offline = new OfflineAudioContext(
-        1,
-        Math.ceil(decoded.duration * 16000),
-        16000,
-      );
-      const source = offline.createBufferSource();
-      source.buffer = decoded;
-      source.connect(offline.destination);
-      source.start();
-      if (decoded.duration <= 0 || decoded.duration > 60) throw Error("Запись должна быть не длиннее минуты");
-      const mono = await offline.startRendering();
-      await context.close();
-      const samples = mono.getChannelData(0),
-        buffer = new ArrayBuffer(44 + samples.length * 2),
-        data = new DataView(buffer);
-      const text = (offset, string) =>
-        [...string].forEach((c, i) =>
-          data.setUint8(offset + i, c.charCodeAt(0)),
-        );
-      text(0, "RIFF");
-      data.setUint32(4, buffer.byteLength - 8, true);
-      text(8, "WAVEfmt ");
-      data.setUint32(16, 16, true);
-      data.setUint16(20, 1, true);
-      data.setUint16(22, 1, true);
-      data.setUint32(24, 16000, true);
-      data.setUint32(28, 32000, true);
-      data.setUint16(32, 2, true);
-      data.setUint16(34, 16, true);
-      text(36, "data");
-      data.setUint32(40, samples.length * 2, true);
-      samples.forEach((s, i) =>
-        data.setInt16(44 + i * 2, Math.max(-1, Math.min(1, s)) * 32767, true),
-      );
-      let binary = "";
-      const bytes = new Uint8Array(buffer);
-      for (let offset = 0; offset < bytes.length; offset += 8192)
-        binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
-      if (bookId !== current.settings.bookId) return;
-      aiAttachment = {
-        audio: btoa(binary),
-        label: `Голос · ${Math.ceil(decoded.duration)} сек.`,
-      };
-      const el = document.querySelector("#ai-attachment");
-      if (el) el.innerHTML = attachmentHTML();
-    } catch (e) {
-      fail(Error("Не удалось обработать запись. Попробуйте ещё раз или используйте диктовку клавиатуры"));
-    } finally {
-      if (context && context.state !== "closed") await context.close().catch(() => {});
-      attachmentBusy = false;
-      if (view === "assistant") render();
-    }
+      if(cancelRecording||bookId!==current.settings.bookId){done(false);return;}
+      const original=chunks.length===1?chunks[0]:new Blob(chunks,{type:recorder.mimeType || chunks[0]?.type || "audio/webm"});
+      aiAttachment={original,label:"Голосовая запись"};
+      render();
+      const prepared=await prepareVoice(original);
+      if(bookId===current.settings.bookId){aiAttachment=prepared;done(true);}else done(false);
+    } catch(error){
+      console.warn("Voice preparation failed",error);
+      if(bookId===current.settings.bookId&&aiAttachment){aiAttachment.error="Не удалось подготовить WAV. Запись можно прослушать и повторить подготовку";fail(Error(aiAttachment.error));}
+      done(false);
+    } finally {attachmentBusy=false;if(view==="assistant")render();}
   };
-  recorder.onerror = () => {
-    clearTimeout(timeout);
-    clearInterval(recordingTimer);
-    stream.getTracks().forEach(track => track.stop());
-    recording = null;
-    attachmentBusy = false;
-    fail(Error("Запись прервалась. Попробуйте ещё раз"));
-    if (view === "assistant") render();
-  };
-  try {
-    recorder.start();
-    render();
-  } catch {
-    clearTimeout(timeout);
-    clearInterval(recordingTimer);
-    stream.getTracks().forEach(track => track.stop());
-    recording = null;
-    throw Error("Не удалось начать запись. Используйте диктовку клавиатуры или текст");
-  }
+  recorder.onerror=()=>{cancelRecording=true;stopVoice();release();attachmentBusy=false;done(false);fail(Error("Запись прервалась. Попробуйте ещё раз"));if(view==="assistant")render();};
+  try {recorder.start();render();}
+  catch {release();done(false);throw Error("Не удалось начать запись. Используйте диктовку клавиатуры или текст");}
 }
 
 document.addEventListener("click", (event) => {
@@ -2119,20 +2217,24 @@ document.addEventListener("click", (event) => {
           });
           break;
         case "storage": {
-          const granted = await navigator.storage?.persist?.();
+          if(!navigator.storage?.persist){toast("Этот браузер не поддерживает запрос постоянного хранения. Пользуйтесь синхронизацией и резервными копиями");break;}
+          const granted = await navigator.storage.persist();
+          await db.setMeta("storage-permission",granted?"granted":"denied");
           toast(
             granted
               ? "Постоянное хранение разрешено"
-              : "Браузер не предоставил постоянное хранение. Регулярно синхронизируйте записи.",
+              : "Браузер отказал в постоянном хранении. Он может принять решение без системного запроса. Синхронизируйте записи.",
           );
           break;
         }
         case "diagnostics": {
           const estimate = await navigator.storage?.estimate?.(),
             persistent = await navigator.storage?.persisted?.();
+          const cacheSize=await chat.mediaStats(),size=bytes=>bytes==null?"нет оценки":`${(bytes/1024/1024).toLocaleString("ru-RU",{maximumFractionDigits:1})} MiB`;
+          const storageState=persistent===undefined?"API не поддерживается":persistent?"предоставлено":await db.meta("storage-permission")==="denied"?"браузер отказал в запросе":"пока не предоставлено";
           modal(
             "Диагностика",
-            `<div class="stack"><p>Первый локальный экран: <b>${Math.round(readyMs)} мс</b></p><p>Операций в книге: ${current.state.entries.filter((e) => !e.deleted).length}</p><p>Ожидают отправки: ${current.pending.length}</p><p>Постоянное хранение: ${persistent ? "да" : "не предоставлено"}</p><p>Занято: ${Math.round((estimate?.usage || 0) / 1024)} КиБ</p><p class="small">Время измерено от начала навигации до готовности локального экрана. Это один запуск, не p95.</p><a href="/benchmark.html">Отдельный тест на 10 000 операций</a></div>`,
+            `<div class="stack"><p>Первый локальный экран: <b>${Math.round(readyMs)} мс</b></p><p>Операций в книге: ${current.state.entries.filter((e) => !e.deleted).length}</p><p>Ожидают отправки: ${current.pending.length}</p><p>Постоянное хранение: ${storageState}</p><p>Занято: ${size(estimate?.usage)}</p><p>Оценочная квота браузера: ${size(estimate?.quota)}</p><p>Локальное аудио: ${size(cacheSize)}</p><p class="small">Браузер сам решает, предоставлять ли постоянное хранение; окно разрешения может не появляться. Пользователь всё равно может очистить данные сайта.</p><p class="small">Время — один локальный запуск, не p95.</p><a href="/benchmark.html">Отдельный тест на 10 000 операций</a></div>`,
           );
           break;
         }
@@ -2171,8 +2273,7 @@ document.addEventListener("click", (event) => {
           await processAI();
           break;
         case "ai-cancel":
-          await db.editAI(target.dataset.id, current.settings.bookId, null);
-          await refresh();
+          await deleteMessages([target.dataset.id]);
           break;
         case "ai-photo":
           modal("Фото чека", `<div class="stack">${btn("ai-file", icon("photo") + "Выбрать файл", "secondary")}${btn("ai-camera", icon("camera") + "Сделать фото", "secondary")}</div>`);
@@ -2186,17 +2287,51 @@ document.addEventListener("click", (event) => {
         case "ai-record":
           await recordAudio();
           break;
-        case "ai-new-task":
-          await db.setMeta("ai-context:" + current.settings.bookId, null); toast("Новая задача. Сообщения и черновики сохранены"); break;
+        case "chat-menu": chatMenu();break;
+        case "chat-message-menu": chatMessageMenu(target.dataset.id);break;
+        case "chat-select-mode": selectingMessages=true;dialog.close();render();break;
+        case "chat-select":
+          selectingMessages=true;
+          if(selectedMessages.has(target.dataset.id))selectedMessages.delete(target.dataset.id);
+          else {if(selectedMessages.size>=100)throw Error("Выберите до 100 сообщений");selectedMessages.add(target.dataset.id);}
+          dialog.close();render();break;
+        case "chat-selection-close": selectingMessages=false;selectedMessages.clear();render();break;
+        case "chat-quote": await quoteMessages(target.dataset.id);break;
+        case "chat-copy": await copyMessages(target.dataset.id);break;
+        case "chat-unquote": quotedMessages=quotedMessages.filter(m=>m.id!==target.dataset.id);render();break;
+        case "chat-delete": await deleteMessages(target.dataset.id?[target.dataset.id]:[...selectedMessages]);break;
+        case "chat-clear-history": await deleteMessages([],true);break;
+        case "chat-detach": await chat.detach(current.settings);await refresh();break;
+        case "chat-continue": await continueTask(target.dataset.id);break;
+        case "chat-legacy": legacyView=true;selectingMessages=false;selectedMessages.clear();dialog.close();await refresh();break;
+        case "chat-current": legacyView=false;selectingMessages=false;selectedMessages.clear();dialog.close();await refresh();break;
+        case "chat-import": await importLegacyHistory();break;
+        case "chat-older": await olderMessages();break;
+        case "chat-play": {
+          const settings={...current.settings},m=displayedMessage(target.dataset.id);if(!m)return;
+          target.disabled=true;
+          try {
+            const blob=await loadChatAudio(settings,m.id),latest=await chat.message(settings,m.id);
+            if(!latest||latest.deleted||chat.scopeOf(current.settings)!==chat.scopeOf(settings))return;
+            const cached=audioURLs.get(m.key);if(cached)URL.revokeObjectURL(cached.url);
+            audioURLs.set(m.key,{audio:blob,url:URL.createObjectURL(blob)});render();
+            document.querySelector(`audio[data-audio-key="${CSS.escape(m.key)}"]`)?.play().catch(()=>{});
+          }finally{target.disabled=false;}break;
+        }
         case "ai-choice": {
-          const saved = aiResults.find(x=>x.id===target.dataset.id && x.bookId===current.settings.bookId);
+          const saved = await ensureAssistant(target.dataset.id);
           if (!saved || saved.saved || saved.result.receipt || !saved.result.question?.choices?.some(c=>c.categoryId===target.dataset.category)) return;
           target.disabled = true;
           try { await finishAssistant(saved,saved.result.entries.map(e=>({...e,categoryId:target.dataset.category}))); }
           finally { target.disabled = false; } break;
         }
-        case "ai-stop": recording?.stop(); break;
-        case "ai-abort": cancelRecording = true; recording?.stop(); break;
+        case "ai-stop": stopVoice(); break;
+        case "ai-abort": cancelRecording = true; stopVoice(); break;
+        case "ai-prepare": {
+          if(attachmentBusy||!aiAttachment?.original)return;
+          attachmentBusy=true;render();
+          try{aiAttachment=await prepareVoice(aiAttachment.original);}finally{attachmentBusy=false;render();}break;
+        }
         case "ai-clear": aiAttachment = null; render(); break;
         case "ai-review":
           await aiReview(target.dataset.id);
@@ -2225,68 +2360,56 @@ document.addEventListener("input", (event) => {
 document.addEventListener("change", (event) => {
   if (event.target.id === "overview-account") { account = event.target.value; pageIndex = 0; render(); }
 });
-document.addEventListener("submit", async (event) => {
-  if (event.target.id !== "ai-form") return;
+document.addEventListener("submit",async event=>{
+  if(event.target.id!=="ai-form")return;
   event.preventDefault();
-  const form = event.target;
-  if (form.dataset.busy) return;
-  form.dataset.busy = "true";
-  form.querySelector("[type=submit]").disabled = true;
+  if(submittingAI)return;
+  submittingAI=true;
+  const clickedAt=new Date(),text=document.querySelector("#ai-text").value.trim(),settings={...current.settings},bookId=settings.bookId;
+  const date=today(),time=`${String(clickedAt.getHours()).padStart(2,"0")}:${String(clickedAt.getMinutes()).padStart(2,"0")}`;
+  event.target.querySelector("[type=submit]").disabled=true;
   try {
-    if (recording) throw Error("Сначала остановите запись голоса");
-    if (attachmentBusy) throw Error("Дождитесь обработки вложения");
-    const text = document.querySelector("#ai-text").value.trim();
-    if (!text && !aiAttachment)
-      throw Error("Напишите сообщение или добавьте вложение");
-    const bookId = current.settings.bookId;
-    const context = await db.meta("ai-context:" + bookId);
-    const active = context?.previous?.length && Date.now() - context.updatedAt < 30*60*1000 ? context : null;
-    const taskId = active?.taskId || crypto.randomUUID();
-    const previous = active?.previous || [];
-    const input = {
-      id: crypto.randomUUID(),
-      text, taskId, mode:"auto",
-      date: active?.date || entryReturn?.draft.date || today(),
-      time: active?.time ?? entryReturn?.draft.time ?? clock(),
-      accountId: active?.accountId || entryReturn?.draft.accountId || account || current.state.accounts.find((x) => !x.deleted)?.id,
-      previous,
-      ...(aiAttachment?.image ? { image: aiAttachment.image } : {}),
-      ...(aiAttachment?.audio ? { audio: aiAttachment.audio } : {}),
-    };
-    await db.enqueueAI({ bookId, input, receipt:active?.receipt, createdAt:Date.now(), entryDraftId: entryReturn?.draft.id });
-    clearTimeout(draftTimer);
-    if (draftBook === bookId) {
-      aiText = "";
-      aiAttachment = null;
+    if(!settings.userId)throw Error("Подключите синхронизацию в настройках, чтобы пользоваться помощником");
+    const context=await db.meta("ai-context:"+bookId),active=context?.pending&&context.userId===settings.userId?context:null;
+    const head=await chat.state(settings);
+    const input={id:crypto.randomUUID(),text,taskId:active?.taskId || crypto.randomUUID(),mode:"auto",contextMode:"explicit",sentAt:clickedAt.toISOString(),chatEpoch:head.epoch,
+      date:active?.date || entryReturn?.draft.date || date,time:active?.time ?? entryReturn?.draft.time ?? time,
+      accountId:active?.accountId || entryReturn?.draft.accountId || account || current.state.accounts.find(x=>!x.deleted)?.id,
+      ...(active?{pendingTaskId:active.taskId}:{}),...(quotedMessages.length?{quoteIds:quotedMessages.map(m=>m.id)}:{})};
+    if(recording){stopVoice();if(!await recordingDone)throw Error("Запись не отправлена. Прослушайте её и повторите подготовку");}
+    else if(attachmentBusy){
+      if(recordingDone){if(!await recordingDone)throw Error("Не удалось подготовить запись");}
+      else throw Error("Дождитесь обработки вложения");
     }
-    await refresh();
-    toast(
-      navigator.onLine
-        ? "Запрос отправляется"
-        : "Запрос сохранен до подключения",
-    );
-    await sync();
-    await processAI();
-  } catch (e) {
-    fail(e);
-  } finally {
-    delete form.dataset.busy;
-    form.querySelector("[type=submit]").disabled = false;
-  }
+    if(aiAttachment?.original&&!aiAttachment.audio){attachmentBusy=true;render();try{aiAttachment=await prepareVoice(aiAttachment.original);}finally{attachmentBusy=false;}}
+    if(!text&&!aiAttachment)throw Error("Напишите сообщение или запишите голос");
+    if(aiAttachment?.image)input.image=aiAttachment.image;
+    if(aiAttachment?.audio)input.audio=aiAttachment.audio;
+    await chat.enqueue({bookId,ownerId:settings.userId,input,receipt:active?.receipt,createdAt:clickedAt.getTime(),entryDraftId:entryReturn?.draft.id},aiAttachment);
+    clearTimeout(draftTimer);
+    if(draftBook===bookId){if(aiText.trim()===text)aiText="";aiAttachment=null;quotedMessages=[];legacyView=false;await db.setMeta("ai-draft:"+bookId,aiText);}
+    await refresh();toast(navigator.onLine?"Запрос отправляется":"Запрос сохранён до подключения");
+    backgroundSync();
+  } catch(error){if(recording)stopVoice();fail(error);}
+  finally {submittingAI=false;if(view==="assistant")render();}
 });
+
 window.addEventListener("hashchange", () => {
-  if (location.hash !== "#assistant" && recording?.state === "recording") recording.stop();
+  if (location.hash !== "#assistant" && recording?.state === "recording") stopVoice();
   view = ["overview", "entries", "assistant", "settings"].includes(
     location.hash.slice(1),
   )
     ? location.hash.slice(1)
     : "overview";
   render();
+  if(view==="assistant")refresh().catch(fail);
   window.scrollTo(0, 0);
 });
 window.addEventListener("finance-updated", () => refresh().catch(fail));
+window.addEventListener("finance-chat-updated",()=>{if(view==="assistant")refresh().catch(fail);});
+document.addEventListener("scroll",event=>{if(event.target.matches?.(".chat-messages")&&event.target.scrollTop<24&&chatMore)olderMessages().catch(fail);},true);
 window.addEventListener("finance-error", (event) => {
-  if (event.detail.status === 403 || event.detail.status === 401)
+  if ([401,403,410].includes(event.detail.status))
     fail(event.detail);
 });
 window.addEventListener("online", () => {
@@ -2295,7 +2418,7 @@ window.addEventListener("online", () => {
 });
 window.addEventListener("offline", () => refresh().catch(fail));
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden && recording?.state === "recording") recording.stop();
+  if (document.hidden && recording?.state === "recording") stopVoice();
   if (!document.hidden) {
     backgroundSync();
     checkUpdates().catch(() => {});
@@ -2388,6 +2511,8 @@ async function start() {
     loadMe();
   }, 100);
   setInterval(backgroundSync, 30000);
+  setTimeout(()=>chat.prune().catch(()=>{}),30000);
+  setInterval(()=>chat.prune().catch(()=>{}),3600000);
 }
 start().catch((error) => {
   root.innerHTML = `<main class="boot"><span class="brand-mark">₽</span><h2>Не удалось открыть учет</h2><p class="small">${esc(error.message)}</p><button class="primary" id="retry">Повторить</button></main>`;
@@ -2410,7 +2535,7 @@ function viewportHeight() {
 window.visualViewport?.addEventListener("resize", viewportHeight); viewportHeight();
 window.visualViewport?.addEventListener("scroll", viewportHeight);
 window.addEventListener("pagehide", () => {
-  if (recording?.state === "recording") { cancelRecording = true; recording.stop(); }
+  if (recording?.state === "recording") { cancelRecording = true; stopVoice(); }
   for (const cached of audioURLs.values()) URL.revokeObjectURL(cached.url);
   audioURLs.clear();
 });
