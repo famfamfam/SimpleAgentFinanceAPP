@@ -358,6 +358,7 @@ test("reference category palette persists and draws solid circular icons", async
   await expect(page.locator("#modal")).not.toBeVisible();
   await page.reload();
   await page.waitForFunction(() => window.__financeReady);
+  await page.getByRole("button", { name: "Категории", exact: true }).click();
   const row = page.locator(".setting-row").filter({ hasText: "Для кота" });
   const category = (await state(page)).state.categories.find(
     (x) => x.name === "Для кота",
@@ -369,6 +370,7 @@ test("reference category palette persists and draws solid circular icons", async
     "rgb(255, 170, 101)",
   );
   await expect(row.locator(".category-icon")).toHaveCSS("border-radius", "50%");
+  await page.getByRole("button", { name: "Закрыть", exact: true }).click();
   await page.getByRole("link", { name: "Обзор", exact: true }).click();
   await add(page, "Диаграмма");
   await page.getByRole("link", { name: "Обзор", exact: true }).click();

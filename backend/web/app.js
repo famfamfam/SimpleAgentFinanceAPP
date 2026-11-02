@@ -239,23 +239,49 @@ function entriesView() {
 }
 function settingsView() {
   const connected = current.settings.connected;
-  return `<div class="heading"><div><p class="eyebrow">ВАШЕ ПРОСТРАНСТВО</p><h1>Настройки</h1></div></div><div class="settings-grid"><section class="panel"><div class="panel-head"><h3>${icon("cloud")} Синхронизация</h3><span class="badge">${connected ? "Подключен" : "На этом устройстве"}</span></div><p class="small">${connected ? "Изменения отправляются при открытии приложения и работе с сетью." : "Учет уже работает без аккаунта. Подключите синхронизацию для резервного хранения, совместного учета и помощника."}</p><div class="stack spaced">${connected ? btn("members", "Участники и приглашение") + btn("nickname", "Изменить имя") + btn("recovery", "Новый ключ восстановления") + btn("sessions", "Устройства") + btn("integrations", "MCP и внешние агенты") + btn("logout", "Выйти на этом устройстве", "text-button") : btn("connect", "Подключить синхронизацию", "primary")}${btn("join", "Присоединиться по коду")}${btn("recover", "Войти по личному ключу", "text-button")}</div></section><section class="panel"><div class="panel-head"><h3>Счета</h3>${btn("new-account", icon("plus"), "icon-button", 'aria-label="Добавить счет"')}</div>${current.state.accounts
-    .filter((x) => !x.deleted)
-    .map(
-      (x) =>
-        `<div class="setting-row"><span class="category-icon">${icon("wallet")}</span><span class="grow">${esc(x.name)}</span>${btn("edit-account", icon("edit"), "icon-button", `data-id="${x.id}" aria-label="Изменить счет"`)}</div>`,
-    )
-    .join(
-      "",
-    )}</section><section class="panel"><div class="panel-head"><h3>Категории</h3>${btn("new-category", icon("plus"), "icon-button", 'aria-label="Добавить категорию"')}</div>${current.state.categories
-    .filter((x) => !x.deleted)
-    .map(
-      (x) =>
-        `<div class="setting-row">${coloredIcon(x)}<span class="grow">${esc(x.name)}<span class="small"> · ${x.kind === "expense" ? "расход" : "доход"}</span></span>${btn("edit-category", icon("edit"), "icon-button", `data-id="${x.id}" aria-label="Изменить категорию"`)}</div>`,
-    )
-    .join(
-      "",
-    )}</section><section class="panel"><h3>Данные и приложение</h3><div class="stack spaced">${btn("import", "Импортировать XLSX")}${btn("export", "Выгрузить XLSX")}${btn("backup", "Скачать локальную резервную копию")}${btn("archives", "Локальные архивы книг")}${btn("restore", "Восстановить локальную копию")}${btn("storage", "Проверить постоянное хранение")}${btn("diagnostics", "Скорость и диагностика")}${btn("check-update", "Проверить обновления")}</div><p class="small spaced">Импорт и экспорт XLSX работают без аккаунта через сервер. Без сети можно сохранить резервную копию JSON.</p><p class="install-hint">iPhone: Safari → Поделиться → На экран «Домой».<br>Android: меню Chrome → Установить приложение.<br>После загрузки отметки «Готово без сети» приложение можно открывать в авиарежиме.</p><p class="small spaced" id="offline-ready">Проверяем офлайн-запуск…</p></section></div>`;
+  const categories = current.state.categories.filter(x => !x.deleted);
+  const accounts = current.state.accounts.filter(x => !x.deleted);
+  return `<div class="heading"><h1>Настройки</h1></div><div class="settings-grid">
+    <section class="panel"><h3>Учет</h3>
+      <div class="settings-shortcut">${btn("manage-categories", `${icon("list")}<span class="grow"><strong>Категории</strong><span class="small">${categories.length} · расходы и доходы</span></span>${icon("right")}`, "settings-link", 'aria-label="Категории"')}${btn("new-category", icon("plus"), "icon-button", 'aria-label="Добавить категорию"')}</div>
+      <div class="settings-shortcut">${btn("manage-accounts", `${icon("wallet")}<span class="grow"><strong>Счета</strong><span class="small">${accounts.length} · наличные и карты</span></span>${icon("right")}`, "settings-link", 'aria-label="Счета"')}${btn("new-account", icon("plus"), "icon-button", 'aria-label="Добавить счет"')}</div>
+    </section>
+    <section class="panel"><h3>Данные</h3><div class="stack spaced">${btn("import", "Импортировать XLSX")}${btn("export", "Выгрузить XLSX")}${btn("backup", "Скачать локальную резервную копию")}${btn("restore", "Восстановить локальную копию")}${btn("archives", "Локальные архивы книг")}</div><p class="small spaced">Для XLSX нужна сеть. Резервная копия JSON доступна без интернета.</p></section>
+    <section class="panel"><div class="panel-head"><h3>${icon("cloud")} Синхронизация</h3><span class="badge">${connected ? "Подключена" : "Локальный учет"}</span></div><p class="small">${connected ? esc(current.settings.bookName || "Общая книга") + ". Изменения отправляются при работе приложения с сетью." : "Подключите общую книгу для совместного учета и помощника. Ручной учет работает и без подключения."}</p><div class="stack spaced">${connected ? btn("members", "Участники и приглашение") + btn("nickname", "Изменить имя") : btn("connect", "Подключить синхронизацию", "primary")}${btn("join", "Присоединиться по коду")}${btn("recover", "Войти по личному ключу", "text-button")}</div></section>
+    <section class="panel"><div class="panel-head"><h3>Приложение</h3><span class="badge">${APP_VERSION}</span></div><div class="stack spaced">${btn("check-update", "Проверить обновления")}</div><p class="small spaced" id="offline-ready">Проверяем офлайн-запуск…</p><details class="settings-details"><summary>Диагностика и хранение</summary><div class="stack spaced">${btn("storage", "Проверить постоянное хранение")}${btn("diagnostics", "Скорость и диагностика")}</div></details><details class="settings-details"><summary>Как установить приложение</summary><p class="small spaced">iPhone: Safari → Поделиться → На экран «Домой».<br>Android: меню Chrome → Установить приложение.<br>Дождитесь отметки «Готово без сети», затем приложение можно открывать в авиарежиме.</p></details></section>
+    ${connected ? `<section class="panel"><h3>Доступ и интеграции</h3><div class="stack spaced">${btn("sessions", "Устройства")}${btn("recovery", "Новый ключ восстановления")}${btn("integrations", "MCP и внешние агенты")}</div><div class="settings-signout">${btn("logout", "Выйти на этом устройстве", "text-button")}</div></section>` : ""}
+  </div>`;
+}
+function catalogList(entity) {
+  const isAccount = entity === "account";
+  const bookId = current.settings.bookId;
+  let query = "", kind = "";
+  const draw = () => {
+    if (current.settings.bookId !== bookId) return;
+    const items = (isAccount ? current.state.accounts : current.state.categories).filter(x => !x.deleted);
+    modal(isAccount ? "Счета" : "Категории", `<div class="catalog-toolbar">${btn(isAccount ? "new-account" : "new-category", icon("plus") + (isAccount ? "Новый счет" : "Новая категория"), "secondary")}</div><label for="catalog-search">Поиск</label><input id="catalog-search" type="search" placeholder="По названию" value="${esc(query)}">${isAccount ? "" : `<label for="catalog-kind">Тип категории</label><select id="catalog-kind"><option value="">Все категории</option><option value="expense" ${kind === "expense" ? "selected" : ""}>Расходы</option><option value="income" ${kind === "income" ? "selected" : ""}>Доходы</option></select>`}<div class="catalog-list">${items.map(x => `<div class="setting-row" data-catalog-id="${x.id}">${isAccount ? `<span class="category-icon">${icon("wallet")}</span>` : coloredIcon(x)}<span class="grow">${esc(x.name)}${isAccount ? "" : `<span class="small"> · ${x.kind === "expense" ? "расход" : "доход"}</span>`}</span>${btn(isAccount ? "edit-account" : "edit-category", icon("edit"), "icon-button", `data-id="${x.id}" aria-label="Изменить ${isAccount ? "счет" : "категорию"} ${esc(x.name)}"`)}</div>`).join("")}</div><p class="small spaced" id="catalog-empty" hidden>Ничего не найдено</p>`);
+    const filter = () => {
+      for (const row of dialog.querySelectorAll("[data-catalog-id]")) {
+        const item = items.find(x => x.id === row.dataset.catalogId);
+        row.hidden = !item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()) || !!kind && item.kind !== kind;
+      }
+      dialog.querySelector("#catalog-empty").hidden = !!dialog.querySelector("[data-catalog-id]:not([hidden])");
+    };
+    dialog.querySelector("#catalog-search").addEventListener("input", e => { query = e.target.value; filter(); });
+    dialog.querySelector("#catalog-kind")?.addEventListener("change", e => { kind = e.target.value; filter(); });
+    dialog.querySelectorAll("[data-action]").forEach(button => {
+      if (!/^(new|edit)-(category|account)$/.test(button.dataset.action)) return;
+      button.addEventListener("click", async e => {
+        e.stopPropagation();
+        try {
+          if (current.settings.bookId !== bookId || (await db.meta("settings")).bookId !== bookId) throw Error("Книга изменилась. Откройте список заново");
+          catalogForm(entity, button.dataset.id, {cancel:draw, saved:draw});
+        } catch (error) { fail(error); }
+      });
+    });
+    filter();
+  };
+  draw();
 }
 const audioURLs = new Map();
 let usedAudio;
@@ -371,6 +397,8 @@ function modal(title, content, submit, cancel) {
     .forEach((node) => node.setAttribute("role", "alert"));
   paintColors();
   if (!dialog.open) dialog.showModal();
+  dialog.querySelector('.dialog-head [data-action="close"]').focus({preventScroll:true});
+  dialog.scrollTop = 0;
   dialog.oncancel = cancel
     ? (event) => {
         event.preventDefault();
@@ -593,13 +621,19 @@ function entryForm(entry, restored) {
       ?.addEventListener("click", () => {
         remember();
         expanded = !expanded;
+        const scrollTop = dialog.scrollTop;
         draw();
+        dialog.scrollTop = scrollTop;
+        dialog.querySelector('[data-action="entry-more-categories"]').focus({preventScroll:true});
       });
     dialog.querySelector("#entry-account").addEventListener("change", () => {
       if (draft.kind !== "transfer") return;
       remember();
       if (draft.toAccountId === draft.accountId) draft.toAccountId = "";
+      const scrollTop = dialog.scrollTop;
       draw();
+      dialog.scrollTop = scrollTop;
+      dialog.querySelector("#entry-account").focus({preventScroll:true});
     });
     dialog
       .querySelector('[data-action="entry-new-account"]')
@@ -896,7 +930,7 @@ function catalogForm(entity, id, context = {}) {
       : isAccount
         ? "Новый счет"
         : "Новая категория",
-    `<form><label for="catalog-name">Название</label><div class="row catalog-name">${isAccount ? "" : `<span id="catalog-preview" class="category-icon" data-color="${esc(item.color)}">${icon(item.icon)}</span>`}<input id="catalog-name" name="name" value="${esc(item.name)}" maxlength="80" required></div>${isAccount ? `<label>Начальный остаток</label><input name="opening" inputmode="decimal" value="${esc(item.opening)}" required>` : `<label>Тип</label><select name="kind" ${existing || context.kind ? "disabled" : ""}><option value="expense" ${item.kind === "expense" ? "selected" : ""}>Расходы</option><option value="income" ${item.kind === "income" ? "selected" : ""}>Доходы</option></select><input type="hidden" name="color" value="${esc(item.color)}"><input type="hidden" name="icon" value="${esc(item.icon)}"><label for="icon-search">Значок</label><input id="icon-search" type="search" placeholder="Например: кафе, транспорт, спорт" aria-label="Поиск значка"><label for="icon-group">Раздел значков</label><select id="icon-group"><option value="popular">Популярные</option><option value="all">Все значки</option>${iconGroups.map((group) => `<option value="${group.id}">${group.name}</option>`).join("")}</select><div class="icon-picker" role="group" aria-label="Иконка категории">${[...new Set(icons)].map((x, index) => `<button type="button" class="icon-choice" data-icon="${x}" data-index="${index}" aria-label="${iconNames[x]}" title="${iconNames[x]}" aria-pressed="${x === item.icon}" ${index >= 16 && x !== item.icon ? "hidden" : ""}>${icon(x)}</button>`).join("")}</div><p class="small" id="icon-empty" hidden>Значок не найден. Попробуйте другое название.</p>${btn("more-icons", `Все значки (${new Set(icons).size})`, "secondary full", 'aria-expanded="false"')}<label>Цвет</label><div class="color-strip" role="group" aria-label="Цвет категории">${favoriteColors.map((x) => colorChoice(x, item.color)).join("")}</div><details class="color-details"><summary>Больше цветов</summary><p class="small">${palette.length} готовых оттенков</p><div class="color-palette" role="group" aria-label="Палитра цветов">${palette.map((x) => colorChoice(x, item.color)).join("")}</div><label>Свой цвет<input type="color" id="custom-color" value="${esc(item.color)}"></label></details>`}<p class="form-error" role="alert"></p><div class="form-actions">${existing ? btn("archive-catalog", "В архив", "danger", `data-id="${item.id}" data-entity="${entity}"`) : ""}${context.cancel ? btn("close", "Назад к операции", "secondary") : ""}<button class="primary" type="submit">Сохранить</button></div></form>`,
+    `<form><label for="catalog-name">Название</label><div class="row catalog-name">${isAccount ? "" : `<span id="catalog-preview" class="category-icon" data-color="${esc(item.color)}">${icon(item.icon)}</span>`}<input id="catalog-name" name="name" value="${esc(item.name)}" maxlength="80" required></div>${isAccount ? `<label>Начальный остаток</label><input name="opening" inputmode="decimal" value="${esc(item.opening)}" required>` : `<label>Тип</label><select name="kind" ${existing || context.kind ? "disabled" : ""}><option value="expense" ${item.kind === "expense" ? "selected" : ""}>Расходы</option><option value="income" ${item.kind === "income" ? "selected" : ""}>Доходы</option></select><input type="hidden" name="color" value="${esc(item.color)}"><input type="hidden" name="icon" value="${esc(item.icon)}"><label for="icon-search">Значок</label><input id="icon-search" type="search" placeholder="Например: кафе, транспорт, спорт" aria-label="Поиск значка"><label for="icon-group">Раздел значков</label><select id="icon-group"><option value="popular">Популярные</option><option value="all">Все значки</option>${iconGroups.map((group) => `<option value="${group.id}">${group.name}</option>`).join("")}</select><div class="icon-picker" role="group" aria-label="Иконка категории">${[...new Set(icons)].map((x, index) => `<button type="button" class="icon-choice" data-icon="${x}" data-index="${index}" aria-label="${iconNames[x]}" title="${iconNames[x]}" aria-pressed="${x === item.icon}" ${index >= 16 && x !== item.icon ? "hidden" : ""}>${icon(x)}</button>`).join("")}</div><p class="small" id="icon-empty" hidden>Значок не найден. Попробуйте другое название.</p>${btn("more-icons", `Все значки (${new Set(icons).size})`, "secondary full", 'aria-expanded="false"')}<label>Цвет</label><div class="color-strip" role="group" aria-label="Цвет категории">${favoriteColors.map((x) => colorChoice(x, item.color)).join("")}</div><details class="color-details"><summary>Больше цветов</summary><p class="small">${palette.length} готовых оттенков</p><div class="color-palette" role="group" aria-label="Палитра цветов">${palette.map((x) => colorChoice(x, item.color)).join("")}</div><label>Свой цвет<input type="color" id="custom-color" value="${esc(item.color)}"></label></details>`}<p class="form-error" role="alert"></p><div class="form-actions">${existing ? btn("archive-catalog", "В архив", "danger", `data-id="${item.id}" data-entity="${entity}"`) : ""}${context.cancel ? btn("close", "Назад", "secondary") : ""}<button class="primary" type="submit">Сохранить</button></div></form>`,
     async (data) => {
       const next = { ...item, name: data.get("name").trim() };
       if (!next.name) throw Error("Укажите название");
@@ -1792,6 +1826,12 @@ document.addEventListener("click", (event) => {
           category = "";
           kind = "";
           location.hash = "entries";
+          break;
+        case "manage-categories":
+          catalogList("category");
+          break;
+        case "manage-accounts":
+          catalogList("account");
           break;
         case "new-account":
           catalogForm("account");

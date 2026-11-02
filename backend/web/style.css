@@ -642,6 +642,7 @@ h3 {
 }
 .form-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   margin-top: 24px;
 }
@@ -671,7 +672,20 @@ h3 {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 18px;
+  align-items: start;
 }
+.settings-shortcut { display:flex; align-items:center; gap:8px; }
+.settings-shortcut + .settings-shortcut { border-top:1px solid var(--line); }
+.settings-link { display:flex; align-items:center; gap:12px; flex:1; min-width:0; min-height:72px; text-align:left; padding:12px 0; background:none; }
+.settings-link strong, .settings-link .small { display:block; }
+.settings-link strong { color:var(--ink); }
+.settings-link > .svg { flex-shrink:0; }
+.settings-details { margin-top:18px; }
+.settings-signout { margin-top:24px; border-top:1px solid var(--line); padding-top:12px; }
+.catalog-toolbar { display:flex; justify-content:flex-end; margin-bottom:16px; }
+.catalog-list { margin-top:16px; }
+.setting-row .grow { overflow-wrap:anywhere; }
+.setting-row > .category-icon, .setting-row > .icon-button { flex-shrink:0; }
 .setting-row {
   display: flex;
   align-items: center;
@@ -816,6 +830,8 @@ dialog {
   max-width: 490px;
   max-height: 92dvh;
   overflow: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
   box-shadow: 0 20px 80px #0002;
 }
 dialog::backdrop {
