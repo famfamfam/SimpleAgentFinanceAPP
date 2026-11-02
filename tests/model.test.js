@@ -9,7 +9,17 @@ import {
   validateEntry,
   escapeHTML,
   entrySignature,
+  periodRange, shiftPeriod, periodEntries,
 } from "../backend/web/model.js";
+test("periods use inclusive calendar boundaries across weeks and leap years", () => {
+  assert.deepEqual(periodRange("week", "2026-01-01"), { mode: "week", anchor: "2026-01-01", from: "2025-12-29", to: "2026-01-04" });
+  assert.equal(periodRange("month", "2024-02-29").to, "2024-02-29");
+  assert.equal(shiftPeriod(periodRange("month", "2026-01-31"), 1).to, "2026-02-28");
+  assert.equal(periodRange("year", "2026-11-02").from, "2026-01-01");
+  assert.throws(() => periodRange("range", "2026-01-01", "2026-02-02", "2026-01-01"));
+  const entries = [{ date: "2026-01-01", accountId: "a" }, { date: "2026-01-02", accountId: "b", toAccountId: "a" }, { date: "2026-01-02", accountId: "a", deleted: true }];
+  assert.equal(periodEntries(entries, periodRange("range", "2026-01-01", "2026-01-01", "2026-01-02"), "a").length, 2);
+});
 test("all category icons belong to one named group and have vector artwork", () => {
   assert.equal(iconGroups.length, 12);
   assert.equal(categoryIcons.length, 166);

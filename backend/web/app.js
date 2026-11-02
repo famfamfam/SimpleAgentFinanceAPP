@@ -16,6 +16,7 @@ import {
   entrySignature,
   colors,
   icons,
+  periodRange, shiftPeriod, periodEntries,
 } from "./model.js";
 
 const root = document.querySelector("#app"),
@@ -23,8 +24,10 @@ const root = document.querySelector("#app"),
 let current,
   me,
   view = location.hash.slice(1) || "overview",
-  month = today().slice(0, 7),
-  allDates = false,
+  selection = periodRange("month"),
+  ringKind = "expense",
+  pageIndex = 0,
+  highlighted = new Set(),
   account = "",
   kind = "",
   query = "",
@@ -91,35 +94,63 @@ async function refresh() {
   current.settings.aiPending = aiQueue.length;
   render();
 }
-function selectedEntries() {
-  return current.state.entries
-    .filter(
-      (e) =>
-        !e.deleted &&
-        ((view === "entries" && allDates) || e.date.startsWith(month)) &&
-        (!account || e.accountId === account || e.toAccountId === account) &&
-        (!kind || e.kind === kind) &&
-        (!category || e.categoryId === category) &&
-        (!query ||
-          `${e.note} ${e.tags} ${categoryInfo(e.categoryId)?.name || ""}`
-            .toLocaleLowerCase()
-            .includes(query.toLocaleLowerCase())),
-    )
-    .sort(
-      (a, b) =>
-        b.date.localeCompare(a.date) ||
-        (b.time || "").localeCompare(a.time || "") ||
-        b.id.localeCompare(a.id),
-    );
+function selectedEntries(history = view === "entries") {
+  return periodEntries(current.state.entries, selection, account)
+    .filter(e => !history || ((!kind || e.kind === kind) && (!category || e.categoryId === category) &&
+      (!query || `${e.note} ${e.tags} ${categoryInfo(e.categoryId)?.name || ""}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()))))
+    .sort((a, b) => b.date.localeCompare(a.date) || (b.time || "").localeCompare(a.time || "") || b.id.localeCompare(a.id));
+}
+function periodLabel(value = selection) {
+  if (value.mode === "all") return "Всё время";
+  if (value.mode === "month") return new Intl.DateTimeFormat("ru-RU", { month: "long", year: "numeric" }).format(new Date(value.from + "T12:00:00"));
+  if (value.mode === "year") return value.from.slice(0, 4);
+  if (value.from === value.to) return dayLabel(value.from);
+  return `${value.from.split("-").reverse().join(".")} — ${value.to.split("-").reverse().join(".")}`;
 }
 function period() {
-  if (view === "entries" && allDates)
-    return '<div class="period"><span>Весь период</span></div>';
-  const label = new Intl.DateTimeFormat("ru-RU", {
-    month: "long",
-    year: "numeric",
-  }).format(new Date(month + "-15T12:00:00"));
-  return `<div class="period">${btn("prev", icon("left"), "icon-button", 'aria-label="Предыдущий месяц"')}<span>${esc(label)}</span>${btn("next", icon("right"), "icon-button", 'aria-label="Следующий месяц"')}</div>`;
+  return `<div class="period">${selection.mode !== "all" ? btn("prev", icon("left"), "icon-button", 'aria-label="Предыдущий период"') : ""}${btn("period", esc(periodLabel()), "period-label", 'aria-label="Выбрать период"')}${selection.mode !== "all" ? btn("next", icon("right"), "icon-button", 'aria-label="Следующий период"') : ""}</div>`;
+}
+function periodForm() {
+  const value = { ...selection };
+  modal("Выбор периода", `<form><label for="period-mode">Период</label><select id="period-mode" name="mode">${[["day","День"],["week","Неделя"],["month","Месяц"],["year","Год"],["range","Период"],["all","Всё время"]].map(([id,label]) => `<option value="${id}" ${id === value.mode ? "selected" : ""}>${label}</option>`).join("")}</select><div id="period-anchor"><label for="period-date">Дата</label><input id="period-date" name="anchor" type="date" value="${esc(value.anchor)}"></div><div id="period-range" class="form-grid"><div><label for="period-from">С</label><input id="period-from" name="from" type="date" value="${value.from || today()}"></div><div><label for="period-to">По</label><input id="period-to" name="to" type="date" value="${value.to || today()}"></div></div><p class="small spaced" id="period-preview"></p><p class="small spaced">Экспорт: все типы операций · ${account ? esc(accountName(account)) : "все счета"}</p><p class="form-error"></p><div class="form-actions"><button class="primary" type="submit">Применить</button>${btn("period-export", "Выгрузить XLSX", "secondary")}</div></form>`, async data => {
+    selection = periodRange(data.get("mode"), data.get("anchor") || today(), data.get("from"), data.get("to"));
+    pageIndex = 0; dialog.close(); render();
+  });
+  const form = dialog.querySelector("form");
+  const read = () => { const data = new FormData(form); return periodRange(data.get("mode"), data.get("anchor") || today(), data.get("from"), data.get("to")); };
+  const update = () => {
+    const mode = form.elements.mode.value;
+    dialog.querySelector("#period-anchor").hidden = ["range", "all"].includes(mode);
+    dialog.querySelector("#period-range").hidden = mode !== "range";
+    try { dialog.querySelector("#period-preview").textContent = periodLabel(read()); } catch { dialog.querySelector("#period-preview").textContent = "Проверьте даты"; }
+  };
+  form.addEventListener("change", update); update();
+  dialog.querySelector('[data-action="period-export"]').addEventListener("click", async event => {
+    event.stopPropagation(); const button = event.currentTarget; button.disabled = true;
+    try { const chosen = read(); await exportFile(chosen); selection = chosen; pageIndex = 0; dialog.close(); render(); }
+    catch (error) { form.querySelector(".form-error").textContent = error.message; }
+    finally { button.disabled = false; }
+  });
+}
+async function revealEntries(ids, bookId, background = false) {
+  await refresh();
+  if (current.settings.bookId !== bookId) return;
+  const added = current.state.entries.filter(e => ids.includes(e.id) && !e.deleted);
+  if (!added.length) return;
+  if (background) { notifyEntries(ids, bookId); return; }
+  const dates = added.map(e => e.date).sort();
+  if (!periodEntries(added, selection).length || added.some(e => !periodEntries([e], selection).length))
+    selection = periodRange("range", dates[0], dates[0], dates.at(-1));
+  account = kind = category = query = ""; view = "entries"; location.hash = "entries";
+  highlighted = new Set(ids);
+  const sorted = selectedEntries(); pageIndex = Math.floor(Math.max(0, sorted.findIndex(e => highlighted.has(e.id))) / 100);
+  render(); requestAnimationFrame(() => document.querySelector(".entry.just-added")?.scrollIntoView({ block: "center", behavior: "smooth" }));
+  setTimeout(() => { highlighted.clear(); document.querySelectorAll(".just-added").forEach(el => el.classList.remove("just-added")); }, 6000);
+}
+function notifyEntries(ids, bookId) {
+  toast("Добавлено операций: " + ids.length);
+  const link = document.createElement("button"); link.textContent = "Показать"; link.className = "text-button";
+  link.onclick = () => revealEntries(ids, bookId).catch(fail); document.querySelector("#toast").append(" ", link);
 }
 function accountPills() {
   return `<div class="accounts">${btn("account-filter", "Все счета", `pill ${!account ? "active" : ""}`, 'data-id=""')}${current.state.accounts
@@ -142,9 +173,9 @@ function empty(
 }
 function entryHTML(e) {
   const cat = categoryInfo(e.categoryId);
-  return `<button class="entry" data-action="edit-entry" data-id="${e.id}">${coloredIcon(cat, e.kind === "transfer" ? "transfer" : undefined)}<span class="grow"><span class="entry-name">${esc(e.kind === "transfer" ? accountName(e.accountId) + " → " + accountName(e.toAccountId) : cat?.name || "Без категории")}</span><span class="entry-sub">${e.time ? `<time datetime="${esc(e.date)}T${esc(e.time)}">${esc(e.time)}</time> · ` : ""}${esc(e.note || accountName(e.accountId))}${e.author && e.author !== "local" ? " · " + esc(current.settings.members?.find((m) => m.id === e.author)?.nickname || "Участник") : ""}</span></span><span><span class="entry-sum ${e.kind}">${e.kind === "income" ? "+" : e.kind === "expense" ? "−" : ""}${rub(cents(e.amount))}</span>${e._pending ? `<span class="pending">${e._issue ? "Требует внимания" : "Ожидает отправки"}</span>` : ""}</span></button>`;
+  return `<button class="entry ${highlighted.has(e.id) ? "just-added" : ""}" data-action="edit-entry" data-id="${e.id}">${coloredIcon(cat, e.kind === "transfer" ? "transfer" : undefined)}<span class="grow"><span class="entry-name">${esc(e.kind === "transfer" ? accountName(e.accountId) + " → " + accountName(e.toAccountId) : cat?.name || "Без категории")}</span><span class="entry-sub">${e.time ? `<time datetime="${esc(e.date)}T${esc(e.time)}">${esc(e.time)}</time> · ` : ""}${esc(e.note || accountName(e.accountId))}${e.author && e.author !== "local" ? " · " + esc(current.settings.members?.find((m) => m.id === e.author)?.nickname || "Участник") : ""}</span></span><span><span class="entry-sum ${e.kind}">${e.kind === "income" ? "+" : e.kind === "expense" ? "−" : ""}${rub(cents(e.amount))}</span>${e._pending ? `<span class="pending">${e._issue ? "Требует внимания" : "Ожидает отправки"}</span>` : ""}</span></button>`;
 }
-function expenseChart(groups, total) {
+function expenseChart(groups, total, label = "Расходы") {
   let offset = 0;
   const arcs = groups
     .map(([id, sum]) => {
@@ -155,37 +186,21 @@ function expenseChart(groups, total) {
       return arc;
     })
     .join("");
-  return `<div class="expense-chart" role="img" aria-label="Расходы по категориям: ${esc(rub(total))}"><svg viewBox="0 0 120 120" aria-hidden="true">${arcs}</svg><div class="chart-total"><span class="small">Расходы</span><strong>${rub(total)}</strong></div></div>`;
+  return `<div class="expense-chart" role="img" aria-label="${label} по категориям: ${esc(rub(total))}"><svg viewBox="0 0 120 120" aria-hidden="true">${arcs}</svg><div class="chart-total"><span class="small">${label}</span><strong>${rub(total)}</strong></div></div>`;
 }
 function overview() {
-  const entries = selectedEntries(),
-    totals = summarize(current.state, entries),
-    all = summarize(current.state, current.state.entries),
-    balance = account
-      ? all.balances[account] || 0
-      : Object.values(all.balances).reduce((a, b) => a + b, 0);
-  const groups = Object.entries(totals.categories).sort((a, b) => b[1] - a[1]);
-  return `<div class="heading"><div><p class="eyebrow">ДЕНЬГИ ПОД РУКОЙ</p><h1>Ваши финансы</h1></div>${btn("new-entry", icon("plus") + "Добавить", "add-button")}</div><div class="hero"><p class="eyebrow">${account ? esc(accountName(account)) : "Общий остаток"}</p><p class="balance">${rub(balance)}</p><div class="hero-bottom"><div><p class="hero-label">Доходы за месяц</p><p class="hero-value"><span class="amount-icon">↙</span>${rub(totals.income)}</p></div><div><p class="hero-label">Расходы за месяц</p><p class="hero-value"><span class="amount-icon">↗</span>${rub(totals.expense)}</p></div></div></div>${accountPills()}<div class="heading spaced"><h2>Этот месяц</h2>${period()}</div><div class="layout"><section class="panel"><div class="panel-head"><h3>Расходы по категориям</h3><span class="small">${rub(totals.expense)}</span></div>${
-    groups.length
-      ? expenseChart(groups, totals.expense) +
-        groups
-          .map(([id, sum]) => {
-            const c = categoryInfo(id);
-            return `<button class="category-row" data-action="category-filter" data-id="${esc(id)}">${coloredIcon(c)}<span class="grow"><span class="category-label">${esc(c?.name || "Категория")}</span><span class="bar"><i data-width="${totals.expense ? (sum / totals.expense) * 100 : 0}"></i></span></span><span class="cat-sum">${rub(sum)}<span class="cat-share">${Math.round((sum / totals.expense) * 100)}%</span></span></button>`;
-          })
-          .join("")
-      : empty(
-          "Здесь будут ваши расходы",
-          "Категории появятся после первой записи.",
-        )
-  }</section><section class="panel"><div class="panel-head"><h3>Последние операции</h3>${btn("all-entries", "Все", "text-button")}</div>${entries.length ? entries.slice(0, 6).map(entryHTML).join("") : empty()}</section></div>`;
+  const entries = selectedEntries(false), totals = summarize(current.state, entries), groups = new Map();
+  for (const entry of entries) if (entry.kind === ringKind) groups.set(entry.categoryId, (groups.get(entry.categoryId) || 0) + cents(entry.amount));
+  const sorted = [...groups].sort((a,b) => b[1] - a[1]), total = totals[ringKind], label = ringKind === "expense" ? "Расходы" : "Доходы";
+  return `<div class="heading"><h1>Ваши финансы</h1>${btn("new-entry", icon("plus") + "Добавить", "add-button")}</div>${period()}${accountPills()}<div class="segmented ring-tabs">${btn("ring-expense", "Расходы", ringKind === "expense" ? "active" : "")}${btn("ring-income", "Доходы", ringKind === "income" ? "active" : "")}</div><div class="period-totals"><span>Доходы <strong>${rub(totals.income)}</strong></span><span>Расходы <strong>${rub(totals.expense)}</strong></span></div><section class="panel">${expenseChart(sorted, total, label)}${sorted.length ? sorted.map(([id,sum]) => { const c = categoryInfo(id); return `<button class="category-row" data-action="category-filter" data-id="${esc(id)}">${coloredIcon(c)}<span class="grow category-label">${esc(c?.name || "Категория")}</span><span class="cat-sum">${rub(sum)}<span class="cat-share">${Math.round(sum / total * 100)}%</span></span></button>`; }).join("") : `<p class="small chart-empty">${label === "Расходы" ? "Расходов" : "Доходов"} за этот период нет</p>`}</section>`;
 }
 function entryList() {
   const entries = selectedEntries();
+  pageIndex = Math.min(pageIndex, Math.max(0, Math.ceil(entries.length / 100) - 1));
   let day = "";
   return `${
     entries
-      .slice(0, 100)
+      .slice(pageIndex * 100, (pageIndex + 1) * 100)
       .map((e) => {
         let header = "";
         if (e.date !== day) {
@@ -195,7 +210,7 @@ function entryList() {
         return header + entryHTML(e);
       })
       .join("") || empty()
-  }${entries.length > 100 ? `<p class="small spaced">Показаны первые 100 из ${entries.length}. Уточните поиск или период.</p>` : ""}`;
+  }${entries.length > 100 ? `<div class="pagination">${btn("page-prev", "Назад", "secondary", pageIndex === 0 ? "disabled" : "")}<span>${pageIndex + 1} / ${Math.ceil(entries.length / 100)}</span>${btn("page-next", "Дальше", "secondary", (pageIndex + 1) * 100 >= entries.length ? "disabled" : "")}</div>` : ""}`;
 }
 function entriesView() {
   const entries = selectedEntries(),
@@ -203,7 +218,7 @@ function entriesView() {
       (n, e) => n + (e.kind === "transfer" ? 0 : cents(e.amount)),
       0,
     );
-  return `<div class="heading"><div><p class="eyebrow">ИСТОРИЯ УЧЕТА</p><h1>Операции</h1></div>${btn("new-entry", icon("plus") + "Добавить", "add-button")}</div><div class="row between">${period()}${category ? btn("clear-category", "Сбросить категорию", "text-button") : ""}</div>${accountPills()}<div class="accounts">${btn("all-period", allDates ? "По месяцам" : "Весь период", `pill ${allDates ? "active" : ""}`)}</div><div class="search"><input id="search" type="search" placeholder="Поиск по записям" value="${esc(query)}" aria-label="Поиск операций"><select id="kind-filter" aria-label="Тип операции"><option value="">Все операции</option>${[
+  return `<div class="heading"><div><p class="eyebrow">ИСТОРИЯ УЧЕТА</p><h1>Операции</h1></div>${btn("new-entry", icon("plus") + "Добавить", "add-button")}</div><div class="row between">${period()}${category ? btn("clear-category", "Сбросить категорию", "text-button") : ""}</div>${accountPills()}<div class="search"><input id="search" type="search" placeholder="Поиск по записям" value="${esc(query)}" aria-label="Поиск операций"><select id="kind-filter" aria-label="Тип операции"><option value="">Все операции</option>${[
     ["expense", "Расходы"],
     ["income", "Доходы"],
     ["transfer", "Переводы"],
@@ -475,7 +490,7 @@ function entryForm(entry, restored) {
           entryReturn = null;
         }
         dialog.close();
-        await refresh();
+        if (existing) await refresh(); else await revealEntries([item.id], bookId);
         toast(existing ? "Изменения сохранены" : "Сохранено на устройстве");
         backgroundSync();
       },
@@ -944,6 +959,7 @@ function catalogForm(entity, id, context = {}) {
     dialog
       .querySelector("#custom-color")
       .addEventListener("input", (event) => chooseColor(event.target.value));
+
   }
 }
 function promptForm(title, fields, submit) {
@@ -1174,10 +1190,10 @@ async function fileRequest(path, options) {
   }
   return response;
 }
-async function exportFile() {
+async function exportFile(chosen = selection) {
   const local = await db.load();
   toast("Готовим XLSX…");
-  const state = new Blob([fileJSON(local.state)], { type: "application/json" });
+  const state = new Blob([fileJSON({ ...local.state, entries: periodEntries(local.state.entries, chosen, account) })], { type: "application/json" });
   const compressed = state.size > (1 << 20) && typeof CompressionStream !== "undefined";
   const body = compressed
     ? await new Response(state.stream().pipeThrough(new CompressionStream("gzip"))).blob()
@@ -1197,7 +1213,7 @@ async function showImported(bookId, connected) {
   }
   if ((await db.meta("settings")).bookId !== bookId)
     throw Error("Книга переключена. Откройте нужную книгу");
-  allDates = true;
+  selection = periodRange("all"); pageIndex = 0;
   account = kind = category = query = "";
   view = "entries";
   location.hash = "entries";
@@ -1644,24 +1660,17 @@ document.addEventListener("click", (event) => {
             backgroundSync();
           }
           break;
-        case "prev":
-        case "next": {
-          const d = new Date(month + "-15T12:00:00");
-          d.setMonth(d.getMonth() + (action === "prev" ? -1 : 1));
-          month = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-          render();
-          break;
-        }
-        case "all-period":
-          allDates = !allDates;
-          render();
-          break;
+        case "period": periodForm(); break;
+        case "prev": case "next":
+          selection = shiftPeriod(selection, action === "prev" ? -1 : 1); pageIndex = 0; render(); break;
+        case "ring-expense": case "ring-income": ringKind = action === "ring-expense" ? "expense" : "income"; render(); break;
+        case "page-prev": case "page-next": pageIndex += action === "page-prev" ? -1 : 1; render(); break;
         case "account-filter":
-          account = target.dataset.id;
+          account = target.dataset.id; pageIndex = 0;
           render();
           break;
         case "category-filter":
-          category = target.dataset.id;
+          category = target.dataset.id; query = ""; kind = ringKind; pageIndex = 0;
           location.hash = "entries";
           break;
         case "clear-category":
@@ -2029,7 +2038,7 @@ document.addEventListener("input", (event) => {
     );
   }
   if (event.target.id === "search") {
-    query = event.target.value;
+    query = event.target.value; pageIndex = 0;
     document.querySelector("#entries-list").innerHTML = entryList();
     document.querySelector("#list-total").textContent =
       "Записей: " + selectedEntries().length;
@@ -2037,7 +2046,7 @@ document.addEventListener("input", (event) => {
 });
 document.addEventListener("change", (event) => {
   if (event.target.id === "kind-filter") {
-    kind = event.target.value;
+    kind = event.target.value; pageIndex = 0;
     render();
   }
 });

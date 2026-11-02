@@ -91,6 +91,49 @@ export function today() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
+const dateString = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+function calendarDate(value) {
+  const date = new Date(value + "T12:00:00");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(date.getTime()) || dateString(date) !== value)
+    throw Error("Проверьте даты периода");
+  return date;
+}
+export function periodRange(mode = "month", anchor = today(), from = "", to = "") {
+  if (mode === "all") return { mode, anchor, from: "", to: "" };
+  if (mode === "range") {
+    calendarDate(from); calendarDate(to);
+    if (from > to) throw Error("Начало периода должно быть не позже окончания");
+    return { mode, anchor, from, to };
+  }
+  const start = calendarDate(anchor), end = calendarDate(anchor);
+  switch (mode) {
+    case "day": break;
+    case "week":
+      start.setDate(start.getDate() - (start.getDay() + 6) % 7);
+      end.setTime(start.getTime()); end.setDate(end.getDate() + 6); break;
+    case "month": start.setDate(1); end.setMonth(end.getMonth() + 1, 0); break;
+    case "year": start.setMonth(0, 1); end.setMonth(11, 31); break;
+    default: throw Error("Неверный период");
+  }
+  return { mode, anchor, from: dateString(start), to: dateString(end) };
+}
+export function shiftPeriod(period, direction) {
+  if (period.mode === "all") return period;
+  const date = calendarDate(period.anchor);
+  if (period.mode === "month") { date.setDate(15); date.setMonth(date.getMonth() + direction); }
+  else if (period.mode === "year") { date.setMonth(0, 1); date.setFullYear(date.getFullYear() + direction); }
+  else if (period.mode === "range") {
+    const start = calendarDate(period.from), end = calendarDate(period.to);
+    const days = Math.round((Date.UTC(end.getFullYear(), end.getMonth(), end.getDate()) - Date.UTC(start.getFullYear(), start.getMonth(), start.getDate())) / 86400000) + 1;
+    start.setDate(start.getDate() + direction * days); end.setDate(end.getDate() + direction * days);
+    return periodRange("range", dateString(start), dateString(start), dateString(end));
+  } else date.setDate(date.getDate() + direction * (period.mode === "week" ? 7 : 1));
+  return periodRange(period.mode, dateString(date));
+}
+export function periodEntries(entries, period, account = "") {
+  return entries.filter(e => !e.deleted && (!period.from || e.date >= period.from) &&
+    (!period.to || e.date <= period.to) && (!account || e.accountId === account || e.toAccountId === account));
+}
 export function dayLabel(date) {
   return new Intl.DateTimeFormat("ru-RU", {
     day: "numeric",
