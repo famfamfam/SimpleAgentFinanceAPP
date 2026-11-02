@@ -42,6 +42,9 @@ let current,
   draftTimer,
   recording = null,
   attachmentBusy = false,
+  recordingStarted = 0,
+  recordingTimer,
+  cancelRecording = false,
   readyMs = 0,
   swRegistration,
   entryReturn = null,
@@ -57,7 +60,7 @@ function paintColors() {
   document.querySelectorAll("[data-color]").forEach((node) => {
     const color = node.dataset.color;
     if (/^#[0-9a-f]{6}$/i.test(color)) {
-      node.style.color = "#fff8e7";
+      node.style.color = "#F2F5F3";
       node.style.backgroundColor = color;
     }
   });
@@ -92,6 +95,7 @@ async function refresh() {
   }
   aiQueue = ((await db.meta("ai-queue")) || []).filter(x => x.bookId === current.settings.bookId);
   current.settings.aiPending = aiQueue.length;
+  aiResults = (await db.meta("ai-results")) || [];
   render();
 }
 function selectedEntries(history = view === "entries") {
@@ -137,7 +141,7 @@ async function revealEntries(ids, bookId, background = false) {
   if (current.settings.bookId !== bookId) return;
   const added = current.state.entries.filter(e => ids.includes(e.id) && !e.deleted);
   if (!added.length) return;
-  if (background) { notifyEntries(ids, bookId); return; }
+  if (typeof background === "function" ? background() : background) { notifyEntries(ids, bookId); return; }
   const dates = added.map(e => e.date).sort();
   if (!periodEntries(added, selection).length || added.some(e => !periodEntries([e], selection).length))
     selection = periodRange("range", dates[0], dates[0], dates.at(-1));
@@ -251,20 +255,40 @@ function settingsView() {
       "",
     )}</section><section class="panel"><h3>Данные и приложение</h3><div class="stack spaced">${btn("import", "Импортировать XLSX")}${btn("export", "Выгрузить XLSX")}${btn("backup", "Скачать локальную резервную копию")}${btn("archives", "Локальные архивы книг")}${btn("restore", "Восстановить локальную копию")}${btn("storage", "Проверить постоянное хранение")}${btn("diagnostics", "Скорость и диагностика")}${btn("check-update", "Проверить обновления")}</div><p class="small spaced">Импорт и экспорт XLSX работают без аккаунта через сервер. Без сети можно сохранить резервную копию JSON.</p><p class="install-hint">iPhone: Safari → Поделиться → На экран «Домой».<br>Android: меню Chrome → Установить приложение.<br>После загрузки отметки «Готово без сети» приложение можно открывать в авиарежиме.</p><p class="small spaced" id="offline-ready">Проверяем офлайн-запуск…</p></section></div>`;
 }
+const audioURLs = new Map();
+let usedAudio;
+function voicePlayer(audio, key) {
+  if (!audio || typeof audio !== "string" || audio.length > 2600000 || (audio.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(audio))) return "";
+  usedAudio?.add(key);
+  let cached = audioURLs.get(key);
+  if (cached?.audio !== audio) {
+    if (cached) URL.revokeObjectURL(cached.url);
+    const bytes = Uint8Array.from(atob(audio), c => c.charCodeAt(0));
+    cached = { audio, url:URL.createObjectURL(new Blob([bytes], { type:"audio/wav" })) };
+    audioURLs.set(key,cached);
+  }
+  return `<audio controls preload="metadata" src="${cached.url}" data-audio-key="${esc(key)}" aria-label="Прослушать голосовое сообщение"></audio>`;
+}
+function attachmentHTML() {
+  if (recording) return `<div class="recording" role="status"><span class="record-dot"></span><strong>Идёт запись</strong> <time id="record-time">${Math.floor((Date.now()-recordingStarted)/1000)} с</time>${btn("ai-abort", icon("close"), "icon-button", 'aria-label="Отменить запись"')}</div>`;
+  if (attachmentBusy) return '<p role="status">Обрабатываем вложение…</p>';
+  if (!aiAttachment) return "";
+  return `<div class="audio-preview"><span>${esc(aiAttachment.label)}</span>${voicePlayer(aiAttachment.audio,"draft")}${btn("ai-clear", "Удалить", "text-button")}${aiAttachment.audio ? btn("ai-record", "Перезаписать", "text-button") : ""}</div>`;
+}
 function assistantView() {
-  const queued = current.settings.aiPending || 0;
-  return `<div class="assistant">${entryReturn ? `<aside class="draft-banner"><span>Черновик операции сохранён</span>${btn("entry-return", "Назад к операции", "secondary")}</aside>` : ""}<div class="assistant-intro"><span class="brand-mark">✧</span><p class="eyebrow">МЕНЬШЕ РУЧНОГО ВВОДА</p><h1>Расскажите, что потратили</h1><p class="small">Напишите, запишите голос или приложите чек. Помощник подготовит операции — вы сможете проверить их перед сохранением.</p><div class="suggestions">${["Вчера продукты 850 рублей", "Сколько потратили на кафе в этом месяце?"].map((x) => btn("suggestion", esc(x), "pill", `data-text="${esc(x)}"`)).join("")}</div></div>${!current.settings.connected ? '<div class="error-banner">Подключите синхронизацию в настройках для работы помощника. Введенный запрос можно сохранить в очередь.</div>' : ""}<form id="ai-form" class="ai-input"><label hidden for="ai-text">Сообщение помощнику</label><textarea id="ai-text" placeholder="Например: вчера кофе 250 и продукты 1 380" maxlength="4096">${esc(aiText)}</textarea><p class="attachment" id="ai-attachment">${aiAttachment ? esc(aiAttachment.label) : ""}</p><div class="ai-tools"><div class="row">${btn("ai-photo", icon("photo"), "icon-button", 'aria-label="Приложить фото чека"')}${btn("ai-record", icon("mic"), "icon-button", 'aria-label="Записать голос"')}${aiAttachment ? btn("ai-clear", icon("close"), "icon-button", 'aria-label="Убрать вложение"') : ""}</div><button class="primary" type="submit">Отправить ${icon("arrowUp")}</button></div></form><p class="small spaced" id="ai-status">${queued ? `Запросов в очереди: ${queued}` : "Данные передаются модели только после отправки."}</p>${aiQueue.map(item => `<section class="assistant-result ai-queued"><p>${esc(item.input.text?.slice(0, 160) || (item.input.audio ? "Голосовая запись" : "Фото чека"))}</p><p class="small spaced">${esc(item.error || (item.paused ? "Отправка приостановлена" : "Ожидает отправки"))}</p><div class="row spaced">${item.error || item.paused ? btn("ai-retry", "Повторить", "secondary", `data-id="${esc(item.input.id)}"`) : ""}${btn("ai-cancel", "Убрать из очереди", "text-button", `data-id="${esc(item.input.id)}" ${aiInFlight === item.input.id ? "disabled" : ""}`)}</div></section>`).join("")}${aiResults
-    .filter((x) => x.bookId === current.settings.bookId)
-    .slice(-5)
-    .reverse()
-    .map(
-      (x, i) =>
-        `<section class="assistant-result"><p>${esc(x.result.text)}</p>${x.result.entries?.length ? `<p class="small spaced">${x.result.entries.length} операций${x.result.total ? " · итог чека " + esc(x.result.total) + " ₽" : ""}</p>${btn("ai-review", x.saved ? "Посмотреть операции" : "Проверить и сохранить", "primary spaced", `data-id="${esc(x.id)}"`)}` : ""}</section>`,
-    )
-    .join("")}</div>`;
+  const results = aiResults.filter(x => x.bookId === current.settings.bookId);
+  const messages = [
+    ...results.map(x => ({ ...x, queued:false })),
+    ...aiQueue.map(x => ({ ...x, id:x.input.id, prompt:x.input.text, audio:x.input.audio, queued:true })),
+  ].sort((a,b) => (a.createdAt || 0) - (b.createdAt || 0));
+  const history = messages.map(x => `<div class="chat-task"><section class="chat-user"><p>${esc(x.prompt || (x.audio ? "Голосовое сообщение" : "Фото чека"))}</p>${voicePlayer(x.audio,x.id)}</section>${x.queued ? `<section class="assistant-result ai-queued"><p class="small">${esc(x.error || (aiInFlight === x.id ? (x.audio ? "Отправляется голос · обрабатывается" : "Обрабатывается") : x.paused ? "Отправка приостановлена" : "В очереди"))}</p><div class="row spaced">${x.error || x.paused ? btn("ai-retry", "Повторить", "secondary", `data-id="${esc(x.id)}"`) : ""}${btn("ai-cancel", "Убрать из очереди", "text-button", `data-id="${esc(x.id)}" ${aiInFlight === x.id ? "disabled" : ""}`)}</div></section>` : `<section class="assistant-result"><p>${esc(x.saved ? "Операции добавлены" : x.result.text)}</p>${!x.saved && x.result.question?.choices?.length ? `<div class="clarification-choices">${x.result.question.choices.map(c => btn("ai-choice", esc(c.label), "secondary", `data-id="${esc(x.id)}" data-category="${esc(c.categoryId)}"`)).join("")}</div>` : ""}${x.result.entries?.length && (x.saved || x.result.action !== "clarify") ? `<p class="small spaced">${x.result.entries.length} операций${x.result.total ? " · итог чека " + esc(x.result.total) + " ₽" : ""}</p>${btn("ai-review", x.saved ? "Посмотреть операции" : "Проверить и сохранить", "secondary spaced", `data-id="${esc(x.id)}"`)}` : ""}</section>`}</div>`).join("");
+  return `<div class="assistant"><div class="chat-heading"><h1>Помощник</h1>${btn("ai-new-task", icon("plus") + "Новая задача", "text-button")}</div>${entryReturn ? `<aside class="draft-banner"><span>Черновик операции сохранён</span>${btn("entry-return", "Назад к операции", "secondary")}</aside>` : ""}<div class="chat-messages" role="log" aria-label="Сообщения помощника">${messages.length ? history : `<div class="assistant-intro"><span class="brand-mark">✧</span><h2>Расскажите, что потратили</h2><p class="small">Текст или голос — помощник добавит понятную операцию или уточнит детали. Чек проверите перед сохранением.</p><div class="suggestions">${["Вчера продукты 850 рублей", "Сколько потратили на кафе в этом месяце?"].map(x => btn("suggestion",esc(x),"pill",`data-text="${esc(x)}"`)).join("")}</div></div>`}</div>${!current.settings.connected ? '<p class="small">Подключите синхронизацию в настройках для работы помощника. Без сети запрос останется в очереди.</p>' : ""}<form id="ai-form" class="ai-input"><div id="ai-attachment" class="attachment">${attachmentHTML()}</div><label hidden for="ai-text">Сообщение помощнику</label><textarea rows="1" id="ai-text" placeholder="Сообщение…" maxlength="4096">${esc(aiText)}</textarea><div class="ai-tools"><div class="row">${btn("ai-photo", icon("photo"), "icon-button", 'aria-label="Приложить фото чека"')}${btn(recording ? "ai-stop" : "ai-record", icon(recording ? "stop" : "mic"), `icon-button ${recording ? "record-stop" : ""}`, `aria-label="${recording ? "Остановить запись" : "Записать голос"}" aria-pressed="${!!recording}"`)}</div><button class="primary icon-button" type="submit" aria-label="Отправить">${icon("arrowUp")}</button></div><p class="small" id="ai-status">${aiQueue.length ? `Запросов в очереди: ${aiQueue.length}` : "Отправка — по кнопке со стрелкой"}</p></form></div>`;
 }
 function render() {
   if (!current) return;
+  usedAudio = new Set();
+  const playback = [...document.querySelectorAll("audio[data-audio-key]")].map(el => ({ key:el.dataset.audioKey, time:el.currentTime, playing:!el.paused }));
+  const oldLog = document.querySelector(".chat-messages"), scroll = oldLog ? { top:oldLog.scrollTop, bottom:oldLog.scrollHeight-oldLog.scrollTop-oldLog.clientHeight<80 } : null;
   const focused = document.activeElement;
   const focusState = ["ai-text", "search"].includes(focused?.id)
     ? {
@@ -308,6 +332,14 @@ function render() {
     }
   }
   paintColors();
+  for (const [key,cached] of audioURLs) if (!usedAudio.has(key)) { URL.revokeObjectURL(cached.url); audioURLs.delete(key); }
+  for (const audio of document.querySelectorAll("audio[data-audio-key]")) {
+    const prior = playback.find(x=>x.key===audio.dataset.audioKey);
+    if (prior) { audio.currentTime = prior.time; if (prior.playing) audio.play().catch(()=>{}); }
+  }
+  const log = document.querySelector(".chat-messages");
+  if (log) log.scrollTop = !scroll || scroll.bottom ? log.scrollHeight : scroll.top;
+  resizeComposer();
   if (view === "settings") offlineReady();
 }
 function modal(title, content, submit, cancel) {
@@ -1397,33 +1429,49 @@ async function importFile(file) {
     importFile.busy = false;
   }
 }
+async function finishAssistant(saved, entries) {
+  const result = await db.saveAssistant(saved.id, saved.bookId, entries.map(e => ({ ...e, note:e.note || "", tags:e.tags || "" })));
+  const draft = await db.meta("entry-draft:" + saved.bookId);
+  if (saved.entryDraftId && draft?.draft.id === saved.entryDraftId) {
+    await db.setMeta("entry-draft:" + saved.bookId, null);
+    if (entryReturn?.draft.id === saved.entryDraftId) entryReturn = null;
+  }
+  const background = () => view !== "assistant" || dialog.open || !!aiText.trim() || !!aiAttachment || !!recording;
+  await revealEntries(result.ids, saved.bookId, background);
+  backgroundSync();
+}
 async function processAI() {
   if (processAI.busy || !navigator.onLine || !current.settings.connected || current.settings.revoked) return;
   processAI.busy = true;
   try {
+    const unsaved = ((await db.meta("ai-results")) || []).filter(x => x.bookId===current.settings.bookId && !x.saved && x.result.action==="add" && !x.result.receipt);
+    for (const saved of unsaved) {
+      try { await finishAssistant(saved,saved.result.entries); }
+      catch(error) { await db.reviewAssistant(saved.id, saved.bookId, "Проверьте перед сохранением: " + error.message); fail(error); }
+    }
     const queue = (await db.meta("ai-queue")) || [];
     for (const item of queue) {
       if (item.bookId !== current.settings.bookId || item.paused || item.retryAt > Date.now()) continue;
-      aiInFlight = item.input.id;
-      for (const button of document.querySelectorAll('[data-action="ai-cancel"]'))
-        if (button.dataset.id === item.input.id) button.disabled = true;
-      const target = document.querySelector("#ai-status");
-      if (target) target.textContent = "Помощник обрабатывает запрос…";
+      aiInFlight = item.input.id; await refresh();
       try {
         const response = await api(`/api/books/${item.bookId}/assistant`, item.input);
+        if (item.input.image || item.receipt) { response.receipt = true; response.action = "review"; }
         aiResults = await db.completeAI(item, response);
+        const saved = aiResults.find(x=>x.id===item.input.id && x.bookId===item.bookId);
+        if (saved && !saved.saved && response.action === "add" && !response.receipt) {
+          try { await finishAssistant(saved,response.entries); } catch (error) {
+            await db.reviewAssistant(saved.id, saved.bookId, "Проверьте перед сохранением: " + error.message);
+            fail(Error("Не удалось добавить: " + error.message + ". Проверьте подготовленные операции."));
+          }
+        }
       } catch (error) {
         const attempts = (item.attempts || 0) + 1;
         const permanent = [400, 401, 403, 413, 422].includes(error.status);
         await db.editAI(item.input.id, item.bookId, {
-          attempts,
-          paused: permanent || attempts >= 3 || error.retryAfter >= 3600,
-          retryAt: Date.now() + Math.max(30000 * 2 ** (attempts - 1), (error.retryAfter || 0) * 1000),
-          error: error.message || "Не удалось отправить запрос",
+          attempts, paused: permanent || attempts >= 3 || error.retryAfter >= 3600,
+          retryAt: Date.now() + Math.max(30000 * 2 ** (attempts - 1), (error.retryAfter || 0) * 1000), error: error.message || "Не удалось отправить запрос",
         });
-        aiInFlight = "";
-        await refresh();
-        break;
+        aiInFlight = ""; await refresh(); break;
       } finally { aiInFlight = ""; }
       await refresh();
     }
@@ -1434,7 +1482,7 @@ async function aiReview(id, asOne = false) {
   const saved = aiResults.find((x) => x.id === id);
   if (!saved || saved.bookId !== current.settings.bookId) return;
   if (saved.saved) {
-    location.hash = "entries";
+    await revealEntries(saved.savedIDs || saved.result.entries.map(e=>e.id),bookId);
     return;
   }
   const draft = asOne
@@ -1496,18 +1544,14 @@ async function aiReview(id, asOne = false) {
             saved.result.total +
             " ₽",
         );
-      await db.saveMany(
-        draft.map((data) => ({ entity: "entry", data })),
-        bookId,
-      );
-      await db.markAISaved(saved.id, bookId);
+      await db.saveAssistant(saved.id, bookId, draft);
       if (saved.entryDraftId && entryReturn?.draft.id === saved.entryDraftId) {
         await db.setMeta("entry-draft:" + bookId, null);
         entryReturn = null;
       }
       dialog.close();
       await refresh();
-      toast("Операции сохранены на устройстве");
+      await revealEntries(draft.map(e=>e.id), bookId);
       backgroundSync();
     },
   );
@@ -1534,10 +1578,10 @@ async function imageAttachment(file) {
       label: "Фото чека · " + file.name,
     };
     const target = document.querySelector("#ai-attachment");
-    if (target) target.textContent = aiAttachment.label;
+    if (target) target.innerHTML = attachmentHTML();
   } catch (error) {
     throw Error(error.name === "InvalidStateError" ? "Не удалось прочитать фото. Выберите JPEG или PNG" : error.message);
-  } finally { attachmentBusy = false; }
+  } finally { attachmentBusy = false; if (view === "assistant") render(); }
 }
 async function recordAudio() {
   if (recording) {
@@ -1563,8 +1607,12 @@ async function recordAudio() {
   } finally { attachmentBusy = false; }
   const chunks = [];
   recording = recorder;
-  document.querySelector("#ai-attachment").textContent =
-    "Идет запись… Нажмите микрофон, чтобы закончить";
+  recordingStarted = Date.now(); cancelRecording = false; aiAttachment = null;
+  clearInterval(recordingTimer);
+  recordingTimer = setInterval(() => {
+    const time = document.querySelector("#record-time");
+    if (time) time.textContent = Math.floor((Date.now()-recordingStarted)/1000) + " с";
+  }, 1000);
   const timeout = setTimeout(
     () => recorder.state === "recording" && recorder.stop(),
     55000,
@@ -1572,11 +1620,13 @@ async function recordAudio() {
   recorder.ondataavailable = (event) => chunks.push(event.data);
   recorder.onstop = async () => {
     clearTimeout(timeout);
+    clearInterval(recordingTimer);
     stream.getTracks().forEach((t) => t.stop());
     recording = null;
     attachmentBusy = true;
     let context;
     try {
+      if (cancelRecording) return;
       context = new AudioContext();
       const
         decoded = await context.decodeAudioData(
@@ -1626,25 +1676,30 @@ async function recordAudio() {
         label: `Голос · ${Math.ceil(decoded.duration)} сек.`,
       };
       const el = document.querySelector("#ai-attachment");
-      if (el) el.textContent = aiAttachment.label;
+      if (el) el.innerHTML = attachmentHTML();
     } catch (e) {
       fail(Error("Не удалось обработать запись. Попробуйте ещё раз или используйте диктовку клавиатуры"));
     } finally {
       if (context && context.state !== "closed") await context.close().catch(() => {});
       attachmentBusy = false;
+      if (view === "assistant") render();
     }
   };
   recorder.onerror = () => {
     clearTimeout(timeout);
+    clearInterval(recordingTimer);
     stream.getTracks().forEach(track => track.stop());
     recording = null;
     attachmentBusy = false;
     fail(Error("Запись прервалась. Попробуйте ещё раз"));
+    if (view === "assistant") render();
   };
   try {
     recorder.start();
+    render();
   } catch {
     clearTimeout(timeout);
+    clearInterval(recordingTimer);
     stream.getTracks().forEach(track => track.stop());
     recording = null;
     throw Error("Не удалось начать запись. Используйте диктовку клавиатуры или текст");
@@ -2053,10 +2108,18 @@ document.addEventListener("click", (event) => {
         case "ai-record":
           await recordAudio();
           break;
-        case "ai-clear":
-          aiAttachment = null;
-          document.querySelector("#ai-attachment").textContent = "";
-          break;
+        case "ai-new-task":
+          await db.setMeta("ai-context:" + current.settings.bookId, null); toast("Новая задача. Сообщения и черновики сохранены"); break;
+        case "ai-choice": {
+          const saved = aiResults.find(x=>x.id===target.dataset.id && x.bookId===current.settings.bookId);
+          if (!saved || saved.saved || saved.result.receipt || !saved.result.question?.choices?.some(c=>c.categoryId===target.dataset.category)) return;
+          target.disabled = true;
+          try { await finishAssistant(saved,saved.result.entries.map(e=>({...e,categoryId:target.dataset.category}))); }
+          finally { target.disabled = false; } break;
+        }
+        case "ai-stop": recording?.stop(); break;
+        case "ai-abort": cancelRecording = true; recording?.stop(); break;
+        case "ai-clear": aiAttachment = null; render(); break;
         case "ai-review":
           await aiReview(target.dataset.id);
           break;
@@ -2066,7 +2129,7 @@ document.addEventListener("click", (event) => {
 });
 document.addEventListener("input", (event) => {
   if (event.target.id === "ai-text") {
-    aiText = event.target.value;
+    aiText = event.target.value; resizeComposer();
     clearTimeout(draftTimer);
     const book = draftBook,
       text = aiText;
@@ -2102,29 +2165,20 @@ document.addEventListener("submit", async (event) => {
     if (!text && !aiAttachment)
       throw Error("Напишите сообщение или добавьте вложение");
     const bookId = current.settings.bookId;
-    const previous = aiResults
-      .filter(
-        (x) =>
-          x.bookId === bookId &&
-          x.prompt &&
-          x.prompt.length < 2000 &&
-          x.result.text?.length < 2000,
-      )
-      .slice(-2)
-      .flatMap((x) => [
-        { role: "user", content: x.prompt },
-        { role: "assistant", content: x.result.text },
-      ]);
+    const context = await db.meta("ai-context:" + bookId);
+    const active = context?.previous?.length && Date.now() - context.updatedAt < 30*60*1000 ? context : null;
+    const taskId = active?.taskId || crypto.randomUUID();
+    const previous = active?.previous || [];
     const input = {
       id: crypto.randomUUID(),
-      text,
-      date: entryReturn?.draft.date || today(),
-      accountId: entryReturn?.draft.accountId || account || current.state.accounts.find((x) => !x.deleted)?.id,
+      text, taskId, mode:"auto",
+      date: active?.date || entryReturn?.draft.date || today(),
+      accountId: active?.accountId || entryReturn?.draft.accountId || account || current.state.accounts.find((x) => !x.deleted)?.id,
       previous,
       ...(aiAttachment?.image ? { image: aiAttachment.image } : {}),
       ...(aiAttachment?.audio ? { audio: aiAttachment.audio } : {}),
     };
-    await db.enqueueAI({ bookId, input, entryDraftId: entryReturn?.draft.id });
+    await db.enqueueAI({ bookId, input, receipt:active?.receipt, createdAt:Date.now(), entryDraftId: entryReturn?.draft.id });
     clearTimeout(draftTimer);
     if (draftBook === bookId) {
       aiText = "";
@@ -2263,4 +2317,25 @@ async function start() {
 start().catch((error) => {
   root.innerHTML = `<main class="boot"><span class="brand-mark">₽</span><h2>Не удалось открыть учет</h2><p class="small">${esc(error.message)}</p><button class="primary" id="retry">Повторить</button></main>`;
   document.querySelector("#retry").onclick = () => location.reload();
+});
+
+function resizeComposer() {
+  const input = document.querySelector("#ai-text");
+  if (input) { input.style.height="auto"; input.style.height=Math.min(input.scrollHeight,120)+"px"; }
+  viewportHeight();
+}
+function viewportHeight() {
+  const viewport = window.visualViewport;
+  const height = viewport?.height || innerHeight, offset = viewport?.offsetTop || 0;
+  document.documentElement.dataset.keyboard = String(height < 550 && !!document.querySelector(".assistant"));
+  document.documentElement.style.setProperty("--keyboard-offset",Math.max(0,innerHeight-height-offset)+"px");
+  const chat = document.querySelector(".assistant"), nav = document.querySelector(".nav");
+  if (chat) chat.style.setProperty("--chat-height",Math.max(100,height+offset-chat.getBoundingClientRect().top-(nav?.offsetHeight || 70)-16)+"px");
+}
+window.visualViewport?.addEventListener("resize", viewportHeight); viewportHeight();
+window.visualViewport?.addEventListener("scroll", viewportHeight);
+window.addEventListener("pagehide", () => {
+  if (recording?.state === "recording") { cancelRecording = true; recording.stop(); }
+  for (const cached of audioURLs.values()) URL.revokeObjectURL(cached.url);
+  audioURLs.clear();
 });

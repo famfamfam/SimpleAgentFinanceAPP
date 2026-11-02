@@ -134,6 +134,16 @@ export function periodEntries(entries, period, account = "") {
   return entries.filter(e => !e.deleted && (!period.from || e.date >= period.from) &&
     (!period.to || e.date <= period.to) && (!account || e.accountId === account || e.toAccountId === account));
 }
+export function assistantContext(turns) {
+  const encoder = new TextEncoder();
+  const bounded = turns.slice(-4).map(turn => {
+    const bytes = encoder.encode(String(turn.content));
+    const content = bytes.length > 8192 ? new TextDecoder().decode(bytes.slice(0,8190)) : String(turn.content);
+    return { role:turn.role, content };
+  });
+  while (bounded.length && encoder.encode(bounded.map(t => t.content).join("")).length > 8192) bounded.shift();
+  return bounded;
+}
 export function dayLabel(date) {
   return new Intl.DateTimeFormat("ru-RU", {
     day: "numeric",

@@ -101,7 +101,7 @@ test("offline save survives closing and opening, with no horizontal overflow", a
     });
     await add(page);
     expect((await state(page)).pending).toHaveLength(1);
-    await expect(page.locator(".hero")).toContainText("123,45");
+    await expect(page.locator(".entry.just-added")).toContainText("123,45");
     expect(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,
@@ -117,6 +117,7 @@ test("offline save survives closing and opening, with no horizontal overflow", a
     await expect(
       reopened.getByRole("heading", { name: "Ваши финансы" }),
     ).toBeVisible();
+    await reopened.getByRole("link", { name: "Операции", exact: true }).click();
     await expect(reopened.locator(".entry")).toContainText("Проверка офлайн");
     expect((await state(reopened)).pending).toHaveLength(1);
   } finally {
@@ -370,6 +371,7 @@ test("reference category palette persists and draws solid circular icons", async
   await expect(row.locator(".category-icon")).toHaveCSS("border-radius", "50%");
   await page.getByRole("link", { name: "Обзор", exact: true }).click();
   await add(page, "Диаграмма");
+  await page.getByRole("link", { name: "Обзор", exact: true }).click();
   await expect(
     page.getByRole("img", { name: /Расходы по категориям:/ }),
   ).toBeVisible();
@@ -565,7 +567,7 @@ test("local XLSX import and export need no account and preserve midnight without
   await expect(page.locator("dialog")).not.toBeVisible();
   await expect(page.getByRole("heading", { name: "Операции", exact: true })).toBeVisible();
   await expect(page.locator(".entry")).toHaveCount(1);
-  await expect(page.getByRole("button", { name: "По месяцам", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Выбрать период", exact: true })).toHaveText("Всё время");
   expect((await state(page)).state.entries[0]).toMatchObject({
     time: "00:00",
     amount: "12.34",
@@ -694,6 +696,7 @@ test("same-day history follows operation time even after editing an older row", 
     );
     window.dispatchEvent(new Event("finance-updated"));
   });
+  await page.getByRole("link", { name: "Операции", exact: true }).click();
   await expect(page.locator(".entry")).toHaveCount(2);
   await expect(page.locator(".entry").first()).toContainText("Вечер");
   await page.locator(".entry").filter({ hasText: "Утро" }).click();

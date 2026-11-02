@@ -60,9 +60,13 @@ test("connected import shows every period even while an older sync is in flight"
     await expect(page.getByLabel("Тип операции")).toHaveValue("");
   } finally { release(); }
   await expect.poll(() => page.evaluate(async () => (await (await import("/db.js")).load()).state.entries.length)).toBe(3);
-  await page.getByRole("button", { name: "По месяцам", exact: true }).click();
+  await page.getByRole("button", { name: "Выбрать период", exact: true }).click();
+  await page.getByLabel("Период", { exact:true }).selectOption("month");
+  await page.getByRole("button", { name:"Применить", exact:true }).click();
   await expect(page.locator(".entry")).toHaveCount(0);
-  await page.getByRole("button", { name: "Весь период", exact: true }).click();
+  await page.getByRole("button", { name: "Выбрать период", exact: true }).click();
+  await page.getByLabel("Период", { exact:true }).selectOption("all");
+  await page.getByRole("button", { name:"Применить", exact:true }).click();
   await expect(page.locator(".entry")).toHaveCount(3);
   await upload();
   await expect(page.locator("#toast")).toHaveText("Этот файл уже импортирован");

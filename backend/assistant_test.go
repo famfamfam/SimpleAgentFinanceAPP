@@ -68,3 +68,84 @@ func TestAssistantUsageIncludesEveryProviderStep(t *testing.T) {
 		t.Fatal("provider usage omitted", usage)
 	}
 }
+
+func TestAssistantAutoActionsAndStableTaskIDs(t *testing.T) {
+	a := integrationApp(t)
+	a.openrouter = "mock"
+	category := initialState().Categories[0].ID
+	name, args := "prepare_transactions", ""
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		respond(w, map[string]any{"choices": []any{map[string]any{"message": map[string]any{"tool_calls": []any{map[string]any{"function": map[string]string{"name": name, "arguments": args}}}}}}, "usage": map[string]any{"cost": 0.0001}})
+	}))
+	defer provider.Close()
+	t.Setenv("OPENROUTER_URL", provider.URL)
+	server := httptest.NewServer(a.routes())
+	defer server.Close()
+	client, _, _ := registerClient(t, server.URL, "Auto")
+	book := newID()
+	call(t, client, "POST", server.URL+"/api/books", map[string]string{"id": book, "name": "Auto"}, 200)
+	input := AssistantInput{ID: newID(), TaskID: newID(), Mode: "auto", Text: "Свинина 200", Date: "2026-11-02", AccountID: initialState().Accounts[0].ID}
+	entry := Entry{Kind: "expense", Amount: "200.00", Date: input.Date, AccountID: input.AccountID, CategoryID: category}
+	args = string(jsonBytes(map[string]any{"entries": []Entry{entry}, "transcript": "Свинина 200"}))
+	url := server.URL + "/api/books/" + book + "/assistant"
+	out := call(t, client, "POST", url, input, 200)
+	var action string
+	json.Unmarshal(out["action"], &action)
+	if action != "add" {
+		t.Fatal("not automatic", action)
+	}
+	var entries []Entry
+	json.Unmarshal(out["entries"], &entries)
+	if entries[0].ID != derivedID(input.TaskID, 0) {
+		t.Fatal("ID must use task, not attempt")
+	}
+	// A missing amount cannot enter the automatic save path.
+	entry.Amount = ""
+	args = string(jsonBytes(map[string]any{"entries": []Entry{entry}}))
+	input.ID = newID()
+	out = call(t, client, "POST", url, input, 200)
+	json.Unmarshal(out["action"], &action)
+	if action != "clarify" {
+		t.Fatal("missing amount was accepted")
+	}
+	// Buttons are allowed only for real categories and a fully prepared entry.
+	entry.Amount = "100.00"
+	entry.CategoryID = ""
+	name = "ask_clarification"
+	second := initialState().Categories[1].ID
+	args = string(jsonBytes(map[string]any{"entries": []Entry{entry}, "question": map[string]any{"text": "Какая категория?", "categoryIds": []string{category, second}}}))
+	input.ID = newID()
+	out = call(t, client, "POST", url, input, 200)
+	json.Unmarshal(out["action"], &action)
+	if action != "clarify" {
+		t.Fatal("missing question")
+	}
+	var question AssistantQuestion
+	json.Unmarshal(out["question"], &question)
+	if len(question.Choices) != 2 {
+		t.Fatal("missing category choices")
+	}
+	args = string(jsonBytes(map[string]any{"entries": []Entry{entry}, "question": map[string]any{"text": "Выберите", "categoryIds": []string{category, newID()}}}))
+	input.ID = newID()
+	call(t, client, "POST", url, input, 502)
+	// Legacy callers keep the review contract even for valid drafts.
+	entry.CategoryID = category
+	name = "prepare_transactions"
+	args = string(jsonBytes(map[string]any{"entries": []Entry{entry}}))
+	input.ID = newID()
+	input.Mode = ""
+	input.TaskID = ""
+	out = call(t, client, "POST", url, input, 200)
+	if string(out["action"]) == `"add"` {
+		t.Fatal("legacy caller changed behavior")
+	}
+	input.ID = newID()
+	input.Mode = "auto"
+	input.TaskID = newID()
+	input.Image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+	out = call(t, client, "POST", url, input, 200)
+	json.Unmarshal(out["action"], &action)
+	if action != "review" {
+		t.Fatal("receipt bypassed review", action)
+	}
+}

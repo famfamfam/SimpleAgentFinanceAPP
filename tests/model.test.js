@@ -10,7 +10,14 @@ import {
   escapeHTML,
   entrySignature,
   periodRange, shiftPeriod, periodEntries,
+  assistantContext,
 } from "../backend/web/model.js";
+test("assistant context bounds UTF-8 content and keeps only the current four turns", () => {
+  const context = assistantContext(Array.from({length:20},(_,i)=>({role:i%2?"assistant":"user",content:"я".repeat(4000)})));
+  assert.ok(context.length<=4);
+  assert.ok(new TextEncoder().encode(context.map(x=>x.content).join("")).length<=8192);
+  assert.equal(context.at(-1).role,"assistant");
+});
 test("periods use inclusive calendar boundaries across weeks and leap years", () => {
   assert.deepEqual(periodRange("week", "2026-01-01"), { mode: "week", anchor: "2026-01-01", from: "2025-12-29", to: "2026-01-04" });
   assert.equal(periodRange("month", "2024-02-29").to, "2024-02-29");

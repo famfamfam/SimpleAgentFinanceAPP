@@ -40,7 +40,7 @@ test("leaving the assistant stops recording and releases microphone tracks", asy
     };
   });
   await page.getByRole("button", { name: "Записать голос", exact: true }).click();
-  await expect(page.locator("#ai-attachment")).toContainText("Идет запись");
+  await expect(page.locator("#ai-attachment")).toContainText("Идёт запись");
   await page.getByRole("button", { name: /Отправить/ }).click();
   await expect(page.locator("#toast")).toContainText("Сначала остановите");
   await page.getByRole("link", { name: "Обзор", exact: true }).click();
@@ -62,4 +62,32 @@ test("a recorder start failure releases the microphone", async ({ page }) => {
   await page.locator("#ai-text").fill("Кофе 250");
   await page.getByRole("button", { name: /Отправить/ }).click();
   await expect.poll(() => page.evaluate(async () => ((await (await import("/db.js")).meta("ai-queue")) || []).length)).toBe(1);
+});
+
+test("voice can be previewed, cancelled and kept in the sent message",async({page,browserName})=>{
+  await page.goto("/#assistant");await page.waitForFunction(()=>window.__financeReady);
+  await page.evaluate(()=>{
+    if(!navigator.mediaDevices)Object.defineProperty(navigator,"mediaDevices",{value:{},configurable:true});
+    navigator.mediaDevices.getUserMedia=async()=>({getTracks:()=>[{stop:()=>window.trackReleased=true}]});
+    window.MediaRecorder=class {state="inactive";start(){this.state="recording";}stop(){this.state="inactive";this.onstop();}};
+    window.AudioContext=class {state="running";async decodeAudioData(){return {duration:1};}async close(){this.state="closed";}};
+    window.OfflineAudioContext=class {destination={};createBufferSource(){return {connect(){},start(){}};}async startRendering(){return {getChannelData:()=>new Float32Array(16000)};}};
+  });
+  await page.getByRole("button",{name:"Записать голос",exact:true}).click();
+  await expect(page.locator(".ai-tools .record-stop")).toHaveCount(1);
+  await expect(page.getByRole("button",{name:"Записать голос",exact:true})).toHaveCount(0);
+  await page.getByRole("button",{name:"Отменить запись",exact:true}).click();
+  await expect(page.locator("audio")).toHaveCount(0);
+  expect(await page.evaluate(()=>window.trackReleased)).toBe(true);
+  await page.getByRole("button",{name:"Записать голос",exact:true}).click();
+  await page.getByRole("button",{name:"Остановить запись",exact:true}).click();
+  await expect(page.locator("#ai-attachment audio")).toBeVisible();
+  await expect(page.locator("#ai-attachment")).toContainText("1 сек.");
+  // The Windows WebKit test build has no WAV playback codec; the real device covers playback.
+  if (browserName !== "webkit") await page.locator("audio").evaluate(el=>el.play());
+  await page.getByRole("button",{name:"Отправить",exact:true}).click();
+  await expect(page.locator(".chat-user audio")).toBeVisible();
+  await expect(page.locator(".ai-queued")).toContainText("В очереди");
+  await page.reload();await expect(page.locator(".chat-user audio")).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });

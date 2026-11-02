@@ -756,8 +756,38 @@ h3 {
 .ai-input textarea {
   border: 0;
   padding: 5px;
-  min-height: 95px;
+  min-height: 38px;
+  max-height: 120px;
+  resize: none;
 }
+.assistant { display: flex; flex-direction: column; height: var(--chat-height, 70dvh); min-height: 0; }
+.chat-heading { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px; flex-shrink:0; }
+.chat-heading h1 { font-size:24px; }
+.chat-heading .text-button { display:flex; align-items:center; gap:5px; }
+.chat-messages { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:4px 2px 16px; }
+.chat-task { display:flex; flex-direction:column; gap:8px; margin-bottom:20px; }
+.chat-user, .assistant-result { padding:12px 15px; border-radius:16px; overflow-wrap:anywhere; white-space:pre-wrap; }
+.chat-user { align-self:flex-end; max-width:90%; background:#345B46; line-height:1.5; }
+.assistant-result { align-self:flex-start; max-width:96%; margin:0; }
+.assistant .ai-input { flex-shrink:0; padding:8px 10px; }
+.assistant .ai-tools { margin-top:3px; }
+.assistant .attachment { white-space:normal; overflow:visible; padding:0; }
+.assistant #ai-status { font-size:11px; margin:3px 0 0; }
+.assistant audio { display:block; width:100%; min-width:200px; max-width:100%; height:40px; margin:6px 0; }
+.audio-preview { padding:5px; }
+.audio-preview .text-button { min-height:36px; margin-right:12px; }
+.recording { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:8px 0; }
+.recording button { min-height:40px; }
+.recording .icon-button { margin-left:auto; }
+.recording time { font-variant-numeric:tabular-nums; }
+.record-stop { color:#FF827A; background:#472D2D; }
+.record-stop .svg path { fill:currentColor; stroke:none; }
+.record-dot { width:10px; height:10px; background:#FF6961; border-radius:50%; animation:spin 2s linear infinite; }
+.clarification-choices { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+.nav { bottom:var(--keyboard-offset, 0px); }
+html[data-keyboard="true"] .shell:has(.assistant) .topbar { display:none; }
+html[data-keyboard="true"] .assistant > p.small { display:none; }
+html[data-keyboard="true"] .assistant .draft-banner { display:none; }
 .ai-tools {
   display: flex;
   justify-content: space-between;
@@ -829,6 +859,7 @@ dialog::backdrop {
 #toast.show {
   opacity: 1;
 }
+#toast button { pointer-events:auto; }
 .token {
   font-size: 12px;
   overflow-wrap: anywhere;

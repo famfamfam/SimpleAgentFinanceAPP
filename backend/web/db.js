@@ -1,4 +1,4 @@
-import { initialState, cents } from "./model.js";
+import { initialState, cents, validateEntry, assistantContext } from "./model.js";
 const name =
   location.pathname === "/benchmark.html"
     ? "finance-benchmark-v1"
@@ -95,6 +95,10 @@ export async function enqueueAI(item) {
     queue.push(item);
     store.put({ id: "ai-queue", value: queue });
     store.put({ id: "ai-draft:" + item.bookId, value: "" });
+    if (item.input.mode === "auto") store.put({ id: "ai-context:" + item.bookId, value: {
+      taskId: item.input.taskId, date: item.input.date, accountId: item.input.accountId,
+      previous: item.input.previous || [], updatedAt: Date.now(), receipt: !!item.input.image,
+    } });
   });
 }
 export async function editAI(id, bookId, patch) {
@@ -115,11 +119,27 @@ export async function completeAI(item, response) {
     const results = (await request(store.get("ai-results")))?.value || [];
     if (!queue.some(x => x.input.id === item.input.id && x.bookId === item.bookId)) return results;
     if (!results.some(x => x.id === item.input.id && x.bookId === item.bookId))
-      results.push({ id: item.input.id, bookId: item.bookId, result: response,
-        prompt: item.input.text, saved: false, entryDraftId: item.entryDraftId });
-    store.put({ id: "ai-results", value: results.slice(-20) });
+      results.push({ id: item.input.id, taskId: item.input.taskId || item.input.id, bookId: item.bookId, result: response,
+        prompt: item.input.text, audio: item.input.audio, createdAt: item.createdAt || Date.now(), saved: false, entryDraftId: item.entryDraftId });
+    const tasks = [...new Set(results.map(x => x.taskId || x.id).reverse())].slice(0,20);
+    const turns = new Map();
+    const kept = results.slice().reverse().filter(x => {
+      const id = x.taskId || x.id, count = (turns.get(id) || 0) + 1; turns.set(id,count);
+      return (tasks.includes(id) && count <= 20) || (!x.saved && x.result.entries?.length && count === 1);
+    }).reverse();
+    let voices = 0;
+    for (let i=kept.length-1;i>=0;i--) if (kept[i].audio && ++voices > 20) kept[i] = { ...kept[i], audio:undefined };
+    store.put({ id: "ai-results", value: kept });
     store.put({ id: "ai-queue", value: queue.filter(x => x.input.id !== item.input.id || x.bookId !== item.bookId) });
-    return results.slice(-20);
+    const key = "ai-context:" + item.bookId, context = (await request(store.get(key)))?.value;
+    if (context?.taskId === item.input.taskId) {
+      const text = JSON.stringify({ text: response.text, entries: response.entries, question: response.question });
+      store.put({ id:key, value: { ...context, updatedAt: Date.now(), previous: assistantContext([
+        ...(item.input.previous || []), { role:"user", content:(item.input.audio ? response.transcript : item.input.text) || item.input.text || "Голосовой запрос" },
+        { role:"assistant", content:text },
+      ]) } });
+    }
+    return kept;
   });
 }
 export async function markAISaved(id, bookId) {
@@ -128,6 +148,13 @@ export async function markAISaved(id, bookId) {
     const results = (await request(store.get("ai-results")))?.value || [];
     store.put({ id: "ai-results", value: results.map(item =>
       item.id === id && item.bookId === bookId ? { ...item, saved: true } : item) });
+  });
+}
+export async function reviewAssistant(id, bookId, message) {
+  return transaction(["meta"], async tx => {
+    const store = tx.objectStore("meta"), results = (await request(store.get("ai-results")))?.value || [];
+    store.put({ id:"ai-results", value:results.map(x => x.id === id && x.bookId === bookId && !x.saved
+      ? { ...x, result:{ ...x.result, action:"review", text:message } } : x) });
   });
 }
 const recordId = (entity, id) => `${entity}:${id}`;
@@ -196,7 +223,10 @@ function viewState(base, pending) {
 export async function save(entity, data, expectedBook) {
   return saveMany([{ entity, data }], expectedBook);
 }
-export async function saveMany(items, expectedBook, imported) {
+export async function saveAssistant(id, bookId, entries) {
+  return saveMany(entries.map(data => ({ entity:"entry", data })), bookId, undefined, id);
+}
+export async function saveMany(items, expectedBook, imported, assistantID) {
   return transaction(["meta", "base", "outbox"], async (tx) => {
     const settings = await request(tx.objectStore("meta").get("settings"));
     if (expectedBook && settings.value.bookId !== expectedBook)
@@ -206,6 +236,22 @@ export async function saveMany(items, expectedBook, imported) {
     const outbox = tx.objectStore("outbox"),
       all = await request(outbox.getAll()),
       snapshot = await request(tx.objectStore("base").get("snapshot"));
+    const metaStore = tx.objectStore("meta");
+    let result, results, marker;
+    if (assistantID) {
+      results = (await request(metaStore.get("ai-results")))?.value || [];
+      result = results.find(x => x.id === assistantID && x.bookId === expectedBook);
+      if (!result) throw Error("Задача больше не доступна. Начните новую");
+      marker = `ai-saved:${expectedBook}:${result.taskId || result.id}`;
+      const saved = (await request(metaStore.get(marker)))?.value;
+      if (result.saved || saved) return saved || { ids: result.result.entries.map(e => e.id), alreadyApplied:true };
+      if (!items.length || items.length > 50) throw Error("Нет операций для сохранения");
+      const state = viewState(snapshot ? [snapshot] : [], all);
+      for (const { data } of items) {
+        if (!uuid(data.id) || !result.result.entries.some(e => e.id === data.id)) throw Error("Операция не относится к задаче");
+        validateEntry(data, state);
+      }
+    }
     if (imported) {
       const previous = await request(
         tx
@@ -267,6 +313,14 @@ export async function saveMany(items, expectedBook, imported) {
         };
       outbox.put(command);
       all.push(command);
+    }
+    if (assistantID) {
+      const ids = items.map(x => x.data.id), taskId = result.taskId || result.id;
+      metaStore.put({ id:marker, value:{ ids, alreadyApplied:true } });
+      metaStore.put({ id:"ai-results", value:results.map(x => x.bookId === expectedBook && (x.taskId || x.id) === taskId ? { ...x, saved:true, savedIDs:ids } : x) });
+      const key = "ai-context:" + expectedBook, context = (await request(metaStore.get(key)))?.value;
+      if (context?.taskId === taskId) metaStore.put({ id:key, value:null });
+      return { ids, alreadyApplied:false };
     }
     if (imported) {
       tx.objectStore("meta").put({
@@ -501,6 +555,18 @@ function validateBackup(backup) {
       (item.id.startsWith("entry-draft:") && value != null &&
         (!uuid(value.draft?.id) || typeof value.draft.note !== "string" || typeof value.draft.tags !== "string")))
       throw Error("Поврежденные настройки или запросы помощника");
+    if (["ai-queue", "ai-results"].includes(item.id)) for (const task of value) {
+      const output = task.result, input = task.input;
+      const audio = task.audio || input?.audio;
+      if ((task.taskId && !uuid(task.taskId)) || (input?.taskId && !uuid(input.taskId)) ||
+          (audio && (typeof audio !== "string" || audio.length > 2600000 || (audio.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(audio)))) ||
+          (output?.action && !["add","clarify","answer","review"].includes(output.action)) ||
+          (output?.question && (typeof output.question.text !== "string" || !Array.isArray(output.question.choices) || output.question.choices.length > 3 || output.question.choices.some(c => !uuid(c.categoryId) || typeof c.label !== "string"))))
+        throw Error("Поврежденные данные задачи помощника");
+    }
+    if (item.id.startsWith("ai-context:") && value != null &&
+        (!uuid(value.taskId) || !Number.isFinite(value.updatedAt) || !Array.isArray(value.previous) || value.previous.length > 4 || value.previous.some(t => !["user","assistant"].includes(t.role) || typeof t.content !== "string")))
+      throw Error("Поврежденный контекст помощника");
   }
   return rows;
 }

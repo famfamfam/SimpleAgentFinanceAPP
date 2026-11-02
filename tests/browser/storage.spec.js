@@ -274,6 +274,9 @@ test("large XLSX exports send the complete local book compressed", async ({ page
     await db.restore(backup);
     return { accounts: state.accounts, categories: state.categories };
   });
+  await page.getByRole("button", { name:"Выбрать период", exact:true }).click();
+  await page.getByLabel("Период", { exact:true }).selectOption("all");
+  await page.getByRole("button", { name:"Применить", exact:true }).click();
   await page.getByRole("link", { name: "Настройки", exact: true }).click();
   const request = page.waitForRequest("**/api/local-files/export");
   const downloaded = page.waitForEvent("download");
