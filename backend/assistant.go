@@ -22,6 +22,7 @@ type AssistantInput struct {
 	ID        string          `json:"id"`
 	Text      string          `json:"text"`
 	Date      string          `json:"date"`
+	Time      string          `json:"time,omitempty"`
 	AccountID string          `json:"accountId"`
 	Image     string          `json:"image,omitempty"`
 	Audio     string          `json:"audio,omitempty"`
@@ -53,7 +54,7 @@ type AssistantChoice struct {
 }
 
 const systemPrompt = `Ты помощник учета финансов. Кратко отвечай по-русски. Данные книги и выбранная дата переданы в контексте. Только RUB.
-Если пользователь сообщает понятные расходы/доходы/перевод, вызови prepare_transactions. Суммы десятичными строками без округления. Если дата не названа, используй дату ввода из контекста, не дату отправки. Время передавай в time (HH:mm) только если пользователь его назвал. Если счет не указан, используй выбранный счет. Используй только реальные ID из каталога. Не создавай категории. Если категория или сумма неоднозначна, задай короткий вопрос либо оставь categoryId пустым для ручного выбора. Не утверждай, что сохранил запись: tool готовит черновик для приложения.
+Если пользователь сообщает понятные расходы/доходы/перевод, вызови prepare_transactions. Суммы десятичными строками без округления. Если дата не названа, используй дату ввода из контекста, не дату отправки. Если пользователь назвал время, передай его в time (HH:mm); иначе используй timeOfInput из контекста. Не выдумывай время, если timeOfInput отсутствует. Если счет не указан, используй выбранный счет. Используй только реальные ID из каталога. Не создавай категории. Если категория или сумма неоднозначна, задай короткий вопрос либо оставь categoryId пустым для ручного выбора. Не утверждай, что сохранил запись: tool готовит черновик для приложения.
 Для статистики всегда используй get_summary, для поиска find_transactions. Не считай итог по странице поиска. Не выдумывай суммы. Не запрашивай всю историю. Периоды включают обе даты. Для новых операций выбирай только действующие счета и категории.
 При фото чека подготовь одну или несколько операций и итог чека в receiptTotal. Учитывай скидки. Не выдумывай неразборчивые строки. Чек всегда проверяет пользователь; tool не сохраняет его автоматически.
 При аудио распознай фразу целиком, включая сумму, назначение и дату. Слова «вчера» и «позавчера» в аудио меняют дату операции так же, как в тексте: отсчитывай их от dateOfInput. Если не расслышал сумму или дату, уточни их, не подставляй предположение.
@@ -111,6 +112,11 @@ func (a *App) assistant(w http.ResponseWriter, r *http.Request) error {
 	}
 	if _, err = time.Parse("2006-01-02", in.Date); err != nil {
 		return bad("Неверная дата ввода")
+	}
+	if in.Time != "" {
+		if parsed, err := time.Parse("15:04", in.Time); err != nil || parsed.Format("15:04") != in.Time {
+			return bad("Неверное время ввода")
+		}
 	}
 	if in.Image != "" {
 		comma := strings.IndexByte(in.Image, ',')
@@ -176,7 +182,7 @@ func (a *App) assistant(w http.ResponseWriter, r *http.Request) error {
 	for _, key := range []string{"from", "to", "accountId", "categoryId", "query", "kind"} {
 		props[key] = map[string]string{"type": "string"}
 	}
-	tools := []any{toolDefinition("get_summary", "Точные итоги за период", props, []string{}), toolDefinition("find_transactions", "До 30 подходящих операций", props, []string{}), toolDefinition("prepare_transactions", "Подготовить операции для сохранения", map[string]any{"entries": map[string]any{"type": "array", "maxItems": 50, "items": map[string]any{"type": "object", "properties": map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"expense", "income", "transfer"}}, "amount": map[string]string{"type": "string"}, "accountId": map[string]string{"type": "string"}, "toAccountId": map[string]string{"type": "string"}, "categoryId": map[string]string{"type": "string"}, "date": map[string]string{"type": "string"}, "time": map[string]string{"type": "string", "description": "Локальное время HH:mm, если указано пользователем"}, "note": map[string]string{"type": "string"}}, "required": []string{"kind", "amount", "accountId", "date"}}}, "receiptTotal": map[string]string{"type": "string"}}, []string{"entries"})}
+	tools := []any{toolDefinition("get_summary", "Точные итоги за период", props, []string{}), toolDefinition("find_transactions", "До 30 подходящих операций", props, []string{}), toolDefinition("prepare_transactions", "Подготовить операции для сохранения", map[string]any{"entries": map[string]any{"type": "array", "maxItems": 50, "items": map[string]any{"type": "object", "properties": map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"expense", "income", "transfer"}}, "amount": map[string]string{"type": "string"}, "accountId": map[string]string{"type": "string"}, "toAccountId": map[string]string{"type": "string"}, "categoryId": map[string]string{"type": "string"}, "date": map[string]string{"type": "string"}, "time": map[string]string{"type": "string", "description": "Локальное время HH:mm: названное пользователем или timeOfInput"}, "note": map[string]string{"type": "string"}}, "required": []string{"kind", "amount", "accountId", "date"}}}, "receiptTotal": map[string]string{"type": "string"}}, []string{"entries"})}
 	if in.Mode == "auto" {
 		parameters := tools[2].(map[string]any)["function"].(map[string]any)["parameters"].(map[string]any)
 		properties := parameters["properties"].(map[string]any)
@@ -196,7 +202,7 @@ func (a *App) assistant(w http.ResponseWriter, r *http.Request) error {
 			categories = append(categories, map[string]string{"id": category.ID, "name": category.Name, "kind": category.Kind})
 		}
 	}
-	contextData := map[string]any{"dateOfInput": in.Date, "defaultAccountId": in.AccountID, "accounts": accounts, "categories": categories, "revision": s.Revision}
+	contextData := map[string]any{"dateOfInput": in.Date, "timeOfInput": in.Time, "defaultAccountId": in.AccountID, "accounts": accounts, "categories": categories, "revision": s.Revision}
 	content := []any{map[string]any{"type": "text", "text": in.Text}}
 	if in.Image != "" {
 		content = append(content, map[string]any{"type": "image_url", "image_url": map[string]string{"url": in.Image}})
@@ -358,6 +364,9 @@ func (a *App) assistant(w http.ResponseWriter, r *http.Request) error {
 					}
 					if e.AccountID == "" && in.Mode == "" {
 						e.AccountID = in.AccountID
+					}
+					if e.Time == "" {
+						e.Time = in.Time
 					}
 					e.Version = 0
 					e.Author = u.ID

@@ -83,7 +83,7 @@ async function connected(page, answer) {
   await page.getByRole("link",{name:"Помощник",exact:true}).click();
 }
 function draft(input, categoryId=initialState().categories[0].id) {
-  return { id:input.taskId, kind:"expense",amount:"200.00",date:input.date,accountId:input.accountId,categoryId,note:"Тест AI",tags:"",version:0,deleted:false };
+  return { id:input.taskId, kind:"expense",amount:"200.00",date:input.date,time:input.time,accountId:input.accountId,categoryId,note:"Тест AI",tags:"",version:0,deleted:false };
 }
 
 test("automatic entries and category buttons save once and clear task context", async ({page})=>{
@@ -101,6 +101,9 @@ test("automatic entries and category buttons save once and clear task context", 
   await page.locator(".clarification-choices button").first().click();
   await expect(page.locator(".entry.just-added")).toBeVisible();
   expect(inputs).toHaveLength(2);expect(inputs[1].previous).toEqual([]);
+  expect(inputs[0].time).toMatch(/^[0-2]\d:[0-5]\d$/);
+  const entries=await page.evaluate(async()=>(await(await import("/db.js")).load()).state.entries);
+  expect(entries.map(e=>e.time)).toEqual(inputs.map(i=>i.time));
   expect(await page.evaluate(async()=>(await(await import("/db.js")).load()).state.entries.length)).toBe(2);
 });
 
@@ -154,7 +157,9 @@ test("new task and inactivity clear model context without deleting messages",asy
   const inputs=[];
   await connected(page,async route=>{inputs.push(route.request().postDataJSON());await route.fulfill({json:{text:"Статистика",action:"answer",entries:[]}});});
   const send=async text=>{const count=inputs.length+1;await page.locator("#ai-text").fill(text);await page.getByRole("button",{name:"Отправить",exact:true}).click();await expect.poll(()=>inputs.length).toBe(count);await expect(page.locator(".assistant-result:not(.ai-queued)")).toHaveCount(count);};
-  await send("Расходы за месяц");await send("А за неделю?");
+  await send("Расходы за месяц");
+  expect(await page.evaluate(async()=>{const db=await import("/db.js");return (await db.meta("ai-context:"+(await db.meta("settings")).bookId)).time;})).toBeUndefined();
+  await send("А за неделю?");
   expect(inputs[1].previous).toHaveLength(2);
   await page.getByRole("button",{name:"Новая задача",exact:true}).click();await send("Доходы за год");expect(inputs[2].previous).toEqual([]);
   await page.evaluate(async()=>{const db=await import("/db.js"),key="ai-context:"+(await db.meta("settings")).bookId;await db.setMeta(key,{...await db.meta(key),updatedAt:Date.now()-31*60*1000});});
@@ -198,4 +203,26 @@ test("history limits completed tasks and audio while retaining an unfinished dra
     const results=await db.meta("ai-results");return {tasks:results.length,voices:results.filter(x=>x.audio).length,draft:results.some(x=>x.id===first)};
   });
   expect(counts).toEqual({tasks:21,voices:20,draft:true});
+});
+
+
+test("queued assistant time survives reload, backup and clarification",async({page,context})=>{
+ const inputs=[];
+ await connected(page,async route=>{const input=route.request().postDataJSON();inputs.push(input);await route.fulfill({json:{text:"Уточните",action:"clarify",question:{text:"Уточните",choices:[]},entries:[]}});});
+ await context.setOffline(true);
+ await page.locator("#ai-text").fill("Продукты 200");await page.getByRole("button",{name:"Отправить",exact:true}).click();
+ await expect(page.locator(".ai-queued")).toHaveCount(1);
+ const first=await page.evaluate(async()=>{const db=await import('/db.js'),b=await db.backup();await db.restore(b);return (await db.meta('ai-queue'))[0].input;});
+ expect(first.time).toMatch(/^[0-2]\d:[0-5]\d$/);
+ await page.evaluate(async()=>{const db=await import('/db.js');await db.setMeta('settings',{...await db.meta('settings'),connected:false});window.dispatchEvent(new Event('finance-updated'));});
+ await expect(page.locator('.status')).toContainText('Локальный учет');
+ await context.setOffline(false);
+ await page.reload();await page.waitForFunction(()=>window.__financeReady);
+ expect(await page.evaluate(async()=>(await(await import('/db.js')).meta('ai-queue'))[0].input.time)).toBe(first.time);
+ await page.evaluate(async()=>{const db=await import('/db.js');await db.setMeta('settings',{...await db.meta('settings'),connected:true});});
+ await page.reload();await page.waitForFunction(()=>window.__financeReady);
+ await expect.poll(()=>inputs.length).toBe(1);expect(inputs[0].time).toBe(first.time);
+ await expect(page.locator(".assistant-result:not(.ai-queued)")).toHaveCount(1);
+ await page.locator("#ai-text").fill("Это продукты");await page.getByRole("button",{name:"Отправить",exact:true}).click();
+ await expect.poll(()=>inputs.length).toBe(2);expect(inputs[1].time).toBe(first.time);expect(inputs[1].taskId).toBe(first.taskId);
 });

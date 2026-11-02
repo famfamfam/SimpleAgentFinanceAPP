@@ -96,7 +96,7 @@ export async function enqueueAI(item) {
     store.put({ id: "ai-queue", value: queue });
     store.put({ id: "ai-draft:" + item.bookId, value: "" });
     if (item.input.mode === "auto") store.put({ id: "ai-context:" + item.bookId, value: {
-      taskId: item.input.taskId, date: item.input.date, accountId: item.input.accountId,
+      taskId: item.input.taskId, date: item.input.date, time: item.input.time, accountId: item.input.accountId,
       previous: item.input.previous || [], updatedAt: Date.now(), receipt: !!item.input.image,
     } });
   });
@@ -134,7 +134,7 @@ export async function completeAI(item, response) {
     const key = "ai-context:" + item.bookId, context = (await request(store.get(key)))?.value;
     if (context?.taskId === item.input.taskId) {
       const text = JSON.stringify({ text: response.text, entries: response.entries, question: response.question });
-      store.put({ id:key, value: { ...context, updatedAt: Date.now(), previous: assistantContext([
+      store.put({ id:key, value: { ...context, time: ["clarify","review"].includes(response.action) ? context.time : undefined, updatedAt: Date.now(), previous: assistantContext([
         ...(item.input.previous || []), { role:"user", content:(item.input.audio ? response.transcript : item.input.text) || item.input.text || "Голосовой запрос" },
         { role:"assistant", content:text },
       ]) } });

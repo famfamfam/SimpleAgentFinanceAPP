@@ -471,7 +471,9 @@ function entryForm(entry, restored) {
         editor: me?.user.id || "local",
       };
   let expanded = restored?.expanded || false;
+  let accountExpanded = false;
   const remember = () => {
+    accountExpanded = dialog.querySelector("#entry-account-details")?.open || false;
     draft = {
       ...draft,
       ...Object.fromEntries(new FormData(dialog.querySelector("form"))),
@@ -481,9 +483,9 @@ function entryForm(entry, restored) {
     const cats = current.state.categories.filter(
       (c) => !c.deleted && c.kind === draft.kind,
     );
-    const shown = expanded ? cats : cats.slice(0, 6);
+    const shown = expanded ? cats : cats.slice(0, 9);
     const selected = cats.find((c) => c.id === draft.categoryId);
-    if (!expanded && selected && !shown.includes(selected)) shown[5] = selected;
+    if (!expanded && selected && !shown.includes(selected)) shown[8] = selected;
     const quickDates = [0, 1, 2]
       .map((days) => {
         const date = new Date();
@@ -497,6 +499,10 @@ function entryForm(entry, restored) {
         );
       })
       .join("");
+    const accountFields = `<div class="row between field-heading"><label for="entry-account">${draft.kind === "transfer" ? "Откуда" : "Счет"}</label>${btn("entry-new-account", icon("plus") + "Новый счет", "text-button")}</div><select id="entry-account" name="accountId">${opts(
+        current.state.accounts.filter((x) => !x.deleted),
+        draft.accountId,
+      )}</select>`;
     modal(
       existing ? "Изменить операцию" : "Новая операция",
       `<form id="entry-form">
@@ -514,16 +520,10 @@ function entryForm(entry, restored) {
           ),
         )
         .join("")}</div>
-      <div class="amount-entry"><input class="amount-input" name="amount" inputmode="decimal" enterkeyhint="done" placeholder="0" value="${esc(draft.amount)}" aria-label="Сумма" required autocomplete="off">${existing ? "" : btn("entry-assistant", icon("spark"), "amount-assistant", 'aria-label="Добавить через помощника" title="Добавить через помощника: текст, голос или чек"')}</div><p class="amount-currency">РОССИЙСКИЙ РУБЛЬ</p>
-      <div class="row between field-heading"><label for="entry-account">${draft.kind === "transfer" ? "Откуда" : "Счет"}</label>${btn("entry-new-account", icon("plus") + "Новый счет", "text-button")}</div><select id="entry-account" name="accountId">${opts(
-        current.state.accounts.filter((x) => !x.deleted),
-        draft.accountId,
-      )}</select>
-      <div class="form-grid"><div><label for="entry-date">Дата</label><input id="entry-date" name="date" type="date" value="${esc(draft.date)}" required></div><div><label for="entry-time">Время</label><input id="entry-time" name="time" type="time" step="60" value="${esc(draft.time || "")}"></div></div>
-      <div class="quick-dates">${quickDates}</div>
+      <label for="entry-amount" class="entry-amount-label">Сумма, ₽</label><div class="amount-entry"><input id="entry-amount" class="amount-input" name="amount" inputmode="decimal" enterkeyhint="done" placeholder="0" value="${esc(draft.amount)}" aria-label="Сумма" required autocomplete="off">${existing ? "" : btn("entry-assistant", icon("spark"), "amount-assistant", 'aria-label="Добавить через помощника" title="Добавить через помощника: текст, голос или чек"')}</div>
       ${
         draft.kind === "transfer"
-          ? `<label for="entry-to">Куда</label><select id="entry-to" name="toAccountId"><option value="">Выберите счет</option>${opts(
+          ? `${accountFields}<label for="entry-to">Куда</label><select id="entry-to" name="toAccountId"><option value="">Выберите счет</option>${opts(
               current.state.accounts.filter(
                 (x) => !x.deleted && x.id !== draft.accountId,
               ),
@@ -532,12 +532,15 @@ function entryForm(entry, restored) {
           : `
         <div class="row between field-heading"><label>Категория</label>${btn("entry-new-category", icon("plus") + "Новая категория", "text-button")}</div>
         <input type="hidden" name="categoryId" value="${esc(draft.categoryId || "")}">
-        ${expanded && cats.length > 6 ? '<input id="category-search" type="search" placeholder="Найти категорию" aria-label="Поиск категории">' : ""}
+        ${expanded && cats.length > 9 ? '<input id="category-search" type="search" placeholder="Найти категорию" aria-label="Поиск категории">' : ""}
         <div class="categories-grid">${shown.map((c) => btn("choose-category", `${coloredIcon(c)}${esc(c.name)}`, `category-choice ${draft.categoryId === c.id ? "selected" : ""}`, `data-id="${c.id}" aria-pressed="${draft.categoryId === c.id}"`)).join("")}</div>
         <p class="small" id="category-empty" hidden>Категория не найдена. Можно создать новую.</p>
-        ${cats.length > 6 ? btn("entry-more-categories", expanded ? "Свернуть категории" : `Все категории (${cats.length})`, "secondary full", `aria-expanded="${expanded}"`) : ""}
+        ${cats.length > 9 ? btn("entry-more-categories", expanded ? "Свернуть категории" : `Все категории (${cats.length})`, "secondary full", `aria-expanded="${expanded}"`) : ""}
       `
       }
+      <div class="form-grid"><div><label for="entry-date">Дата</label><input id="entry-date" name="date" type="date" value="${esc(draft.date)}" required></div><div><label for="entry-time">Время</label><input id="entry-time" name="time" type="time" step="60" value="${esc(draft.time || "")}"></div></div>
+      <div class="quick-dates">${quickDates}</div>
+      ${draft.kind === "transfer" ? "" : `<details id="entry-account-details" ${accountExpanded ? "open" : ""}><summary>Счет: <span id="entry-account-name">${esc(current.state.accounts.find(x => x.id === draft.accountId)?.name || "Выберите счет")}</span></summary>${accountFields}</details>`}
       <details ${draft.note || draft.tags ? "open" : ""}><summary>Комментарий и теги</summary><label for="entry-note">Комментарий</label><textarea id="entry-note" name="note" maxlength="4096">${esc(draft.note)}</textarea><label for="entry-tags">Теги</label><input id="entry-tags" name="tags" value="${esc(draft.tags)}" maxlength="512"></details>
       <p class="form-error" role="alert"></p><div class="form-actions">${existing ? btn("delete-entry", icon("trash"), "danger", `data-id="${draft.id}" aria-label="Удалить операцию"`) : ""}<button class="primary" type="submit">Сохранить</button></div>
     </form>`,
@@ -571,6 +574,9 @@ function entryForm(entry, restored) {
           .then(() => dialog.close()).catch(fail);
       } : undefined,
     );
+    dialog.querySelector("[name=amount]").addEventListener("keydown", event => {
+      if (event.key === "Enter") { event.preventDefault(); event.target.blur(); }
+    });
     dialog.querySelector('[data-action="entry-assistant"]')?.addEventListener("click", async () => {
       try {
         if (current.settings.bookId !== bookId) throw Error("Книга изменилась. Откройте операцию заново");
@@ -627,6 +633,8 @@ function entryForm(entry, restored) {
         dialog.querySelector('[data-action="entry-more-categories"]').focus({preventScroll:true});
       });
     dialog.querySelector("#entry-account").addEventListener("change", () => {
+      const name = dialog.querySelector("#entry-account-name");
+      if (name) name.textContent = dialog.querySelector("#entry-account").selectedOptions[0]?.textContent || "Выберите счет";
       if (draft.kind !== "transfer") return;
       remember();
       if (draft.toAccountId === draft.accountId) draft.toAccountId = "";
@@ -2238,6 +2246,7 @@ document.addEventListener("submit", async (event) => {
       id: crypto.randomUUID(),
       text, taskId, mode:"auto",
       date: active?.date || entryReturn?.draft.date || today(),
+      time: active?.time ?? entryReturn?.draft.time ?? clock(),
       accountId: active?.accountId || entryReturn?.draft.accountId || account || current.state.accounts.find((x) => !x.deleted)?.id,
       previous,
       ...(aiAttachment?.image ? { image: aiAttachment.image } : {}),

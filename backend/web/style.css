@@ -567,15 +567,15 @@ h3 {
   gap: 14px;
 }
 .amount-input {
-  font-size: 43px;
+  font-size: 32px;
   text-align: center;
   font-weight: 500;
-  padding: 22px 10px;
+  padding: 10px;
   border: 0;
   border-bottom: 1px solid var(--line);
   border-radius: 0;
   letter-spacing: -1px;
-  margin: 12px 0 2px;
+  margin: 0 0 4px;
 }
 .app-icon { border-radius: 25%; flex-shrink: 0; }
 .amount-entry { position: relative; }
@@ -607,13 +607,8 @@ h3 {
   border-radius: 16px;
   font-size: 14px;
 }
-.amount-currency {
-  text-align: center;
-  font-size: 12px;
-  letter-spacing: 2px;
-  color: var(--muted);
-  margin-bottom: 12px;
-}
+.entry-amount-label { margin:4px 0 0; }
+#entry-account-details { margin-top:16px; }
 .categories-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -637,9 +632,12 @@ h3 {
   color: var(--ink);
 }
 .category-choice .category-icon {
-  width: 64px;
-  height: 64px;
+  width: 48px;
+  height: 48px;
 }
+#entry-form .category-choice { padding:4px 3px; gap:4px; font-size:12px; }
+#entry-form .categories-grid { gap:4px; margin:4px 0 12px; }
+#entry-form .field-heading { margin-top:4px; }
 .form-actions {
   display: flex;
   flex-wrap: wrap;

@@ -89,6 +89,7 @@ for(const width of [320,430]) test(`nested and reopened dialogs always start at 
   await page.keyboard.press("Escape");
   await top(page,"Новая операция");
   await expect(page.getByLabel("Сумма",{exact:true})).toHaveValue("123");
+  await page.locator("#entry-account-details summary").click();
   await page.getByRole("button",{name:"Новый счет",exact:true}).click();
   await top(page,"Новый счет");
   await page.getByRole("button",{name:"Закрыть",exact:true}).click();

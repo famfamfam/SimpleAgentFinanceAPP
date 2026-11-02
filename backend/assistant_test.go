@@ -84,7 +84,7 @@ func TestAssistantAutoActionsAndStableTaskIDs(t *testing.T) {
 	client, _, _ := registerClient(t, server.URL, "Auto")
 	book := newID()
 	call(t, client, "POST", server.URL+"/api/books", map[string]string{"id": book, "name": "Auto"}, 200)
-	input := AssistantInput{ID: newID(), TaskID: newID(), Mode: "auto", Text: "Свинина 200", Date: "2026-11-02", AccountID: initialState().Accounts[0].ID}
+	input := AssistantInput{ID: newID(), TaskID: newID(), Mode: "auto", Text: "Свинина 200", Date: "2026-11-02", Time: "17:45", AccountID: initialState().Accounts[0].ID}
 	entry := Entry{Kind: "expense", Amount: "200.00", Date: input.Date, AccountID: input.AccountID, CategoryID: category}
 	args = string(jsonBytes(map[string]any{"entries": []Entry{entry}, "transcript": "Свинина 200"}))
 	url := server.URL + "/api/books/" + book + "/assistant"
@@ -96,7 +96,7 @@ func TestAssistantAutoActionsAndStableTaskIDs(t *testing.T) {
 	}
 	var entries []Entry
 	json.Unmarshal(out["entries"], &entries)
-	if entries[0].ID != derivedID(input.TaskID, 0) {
+	if entries[0].ID != derivedID(input.TaskID, 0) || entries[0].Time != input.Time {
 		t.Fatal("ID must use task, not attempt")
 	}
 	// A missing amount cannot enter the automatic save path.
@@ -147,5 +147,44 @@ func TestAssistantAutoActionsAndStableTaskIDs(t *testing.T) {
 	json.Unmarshal(out["action"], &action)
 	if action != "review" {
 		t.Fatal("receipt bypassed review", action)
+	}
+}
+
+func TestAssistantUsesInputTimeWithoutChangingExplicitOrLegacyTime(t *testing.T) {
+	a := integrationApp(t)
+	a.openrouter = "mock"
+	var modelTime atomic.Value
+	modelTime.Store("")
+	var calls atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		entry := Entry{Kind: "expense", Amount: "200.00", Date: "2026-11-02", Time: modelTime.Load().(string), AccountID: initialState().Accounts[0].ID, CategoryID: initialState().Categories[0].ID}
+		tool := map[string]any{"function": map[string]string{"name": "prepare_transactions", "arguments": string(jsonBytes(map[string]any{"entries": []Entry{entry}}))}}
+		respond(w, map[string]any{"choices": []any{map[string]any{"message": map[string]any{"tool_calls": []any{tool}}}}, "usage": map[string]any{"cost": 0.0001}})
+	}))
+	defer provider.Close()
+	t.Setenv("OPENROUTER_URL", provider.URL)
+	server := httptest.NewServer(a.routes())
+	defer server.Close()
+	client, _, _ := registerClient(t, server.URL, "Time")
+	book := newID()
+	call(t, client, "POST", server.URL+"/api/books", map[string]string{"id": book, "name": "Time"}, 200)
+	url := server.URL + "/api/books/" + book + "/assistant"
+	for _, tc := range []struct{ input, explicit, want string }{{"09:07", "", "09:07"}, {"09:07", "00:00", "00:00"}, {"", "", ""}} {
+		modelTime.Store(tc.explicit)
+		input := AssistantInput{ID: newID(), TaskID: newID(), Mode: "auto", Text: "Продукты 200", Date: "2026-11-02", Time: tc.input, AccountID: initialState().Accounts[0].ID}
+		out := call(t, client, "POST", url, input, 200)
+		var entries []Entry
+		if err := json.Unmarshal(out["entries"], &entries); err != nil || len(entries) != 1 || entries[0].Time != tc.want {
+			t.Fatal("wrong transaction time", entries, err)
+		}
+		call(t, client, "POST", url, input, 200)
+	}
+	before := calls.Load()
+	for _, invalid := range []string{"9:07", "24:00", "12:60", "12:00:00"} {
+		call(t, client, "POST", url, AssistantInput{ID: newID(), Text: "Продукты 200", Date: "2026-11-02", Time: invalid}, 400)
+	}
+	if before != 3 || calls.Load() != before {
+		t.Fatal("cache or invalid input called provider", calls.Load())
 	}
 }

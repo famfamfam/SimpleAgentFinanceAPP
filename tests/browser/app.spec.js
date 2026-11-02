@@ -18,7 +18,7 @@ async function add(page, note = "Проверка офлайн") {
     .getByRole("textbox", { name: "Сумма", exact: true })
     .fill("123,45");
   await page.getByRole("button", { name: "Продукты", exact: true }).click();
-  await page.locator("summary").click();
+  await page.getByText("Комментарий и теги", {exact:true}).click();
   await page.getByLabel("Комментарий", { exact: true }).fill(note);
   await page.getByRole("button", { name: "Сохранить", exact: true }).click();
   await expect(page.locator("#modal")).not.toBeVisible();
@@ -836,7 +836,7 @@ test("quick assistant keeps the manual draft across return and restart without s
   await page.getByLabel("Сумма", { exact: true }).fill("500");
   await page.getByLabel("Дата", { exact: true }).fill("2026-10-20");
   await page.getByLabel("Время", { exact: true }).fill("08:15");
-  await page.locator("summary").click();
+  await page.getByText("Комментарий и теги", {exact:true}).click();
   await page.getByLabel("Комментарий", { exact: true }).fill("Кофе");
   await page.getByRole("button", { name: "Добавить через помощника", exact: true }).click();
   await expect(page.locator("#ai-text")).toHaveValue("Расход 500 ₽ Кофе");
