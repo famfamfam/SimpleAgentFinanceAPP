@@ -101,6 +101,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/books/{book}/integrations", endpoint(a.createIntegration))
 	mux.HandleFunc("DELETE /api/books/{book}/integrations/{id}", endpoint(a.removeIntegration))
 	mux.HandleFunc("POST /api/books/{book}/assistant", endpoint(a.assistant))
+	mux.HandleFunc("POST /api/books/{book}/category-style", endpoint(a.categoryStyle))
 	mux.HandleFunc("POST /api/books/{book}/import", endpoint(a.importPreview))
 	mux.HandleFunc("POST /api/books/{book}/import/{id}", endpoint(a.importApply))
 	mux.HandleFunc("GET /api/books/{book}/export", endpoint(a.exportXLSX))

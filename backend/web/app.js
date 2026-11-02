@@ -959,7 +959,45 @@ function catalogForm(entity, id, context = {}) {
     dialog
       .querySelector("#custom-color")
       .addEventListener("input", (event) => chooseColor(event.target.value));
-
+    const form = dialog.querySelector("form"), name = form.elements.name;
+    const aiButton = document.createElement("button");
+    aiButton.type = "button"; aiButton.className = "icon-button category-ai";
+    aiButton.innerHTML = icon("spark"); aiButton.setAttribute("aria-label", "Подобрать значок и цвет с ИИ");
+    name.after(aiButton);
+    let variants = [], previous = [], requestKey = "", pending = false, requestId = "", generation = 0;
+    const key = () => JSON.stringify([name.value.trim(), form.elements.kind.value]);
+    const update = () => { aiButton.disabled = pending || !name.value.trim(); };
+    name.addEventListener("input", () => { generation++; update(); });
+    form.elements.kind.addEventListener("change", () => { generation++; }); update();
+    aiButton.addEventListener("click", async () => {
+      if (pending || !name.value.trim()) return;
+      if (!navigator.onLine) { toast("Для подбора через ИИ нужен интернет. Значок и цвет можно выбрать вручную."); return; }
+      if (!current.settings.connected) { toast("Сначала подключите синхронизацию в настройках"); return; }
+      const started = key(), revision = generation;
+      if (started !== requestKey) { variants = []; previous = []; requestId = ""; requestKey = started; }
+      pending = true; update(); aiButton.setAttribute("aria-busy", "true");
+      try {
+        if (!variants.length) {
+          requestId ||= crypto.randomUUID();
+          const result = await api(`/api/books/${bookId}/category-style`, {
+            id: requestId, name: name.value.trim(), kind: form.elements.kind.value,
+            icons: [...new Set(icons)].map(id => ({ id, label: iconNames[id] || id })), colors: favoriteColors,
+            categories: current.state.categories.filter(c => !c.deleted && c.id !== item.id).map(({ name, kind, icon, color }) => ({ name, kind, icon, color })),
+            exclude: previous,
+          });
+          if (!Array.isArray(result.suggestions) || result.suggestions.length !== 3 || result.suggestions.some(v => !icons.includes(v.icon) || !favoriteColors.includes(v.color)))
+            throw Error("ИИ вернул недоступное оформление. Выберите вручную или повторите подбор.");
+          variants = result.suggestions.slice(); previous = result.suggestions; requestId = "";
+        }
+        if (!dialog.open || !form.isConnected || current.settings.bookId !== bookId || key() !== started || revision !== generation) { variants = []; return; }
+        const variant = variants.shift();
+        form.elements.icon.value = variant.icon;
+        dialog.querySelector("#catalog-preview").innerHTML = icon(variant.icon);
+        dialog.querySelectorAll("[data-icon]").forEach(el => el.setAttribute("aria-pressed", String(el.dataset.icon === variant.icon)));
+        chooseColor(variant.color); filterIcons();
+      } catch (error) { if (form.isConnected && key() === started) form.querySelector(".form-error").textContent = error.message; }
+      finally { pending = false; update(); aiButton.removeAttribute("aria-busy"); }
+    });
   }
 }
 function promptForm(title, fields, submit) {

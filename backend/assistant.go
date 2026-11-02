@@ -190,7 +190,7 @@ func (a *App) assistant(w http.ResponseWriter, r *http.Request) error {
 	}{}
 	knownCost := true
 	for step := 0; step < 4; step++ {
-		payload := map[string]any{"model": a.model, "messages": messages, "tools": tools, "max_tokens": 4096, "usage": map[string]bool{"include": true}, "reasoning": map[string]bool{"enabled": false}, "temperature": 0.2, "provider": map[string]any{"sort": "price", "quantizations": []string{"fp8"}, "require_parameters": true, "allow_fallbacks": true, "data_collection": "deny", "max_price": map[string]float64{"prompt": 0.20, "completion": 0.40}}}
+		payload := a.modelPayload(messages, tools, 4096)
 		req, err := http.NewRequestWithContext(r.Context(), "POST", env("OPENROUTER_URL", "https://openrouter.ai/api/v1/chat/completions"), bytes.NewReader(jsonBytes(payload)))
 		if err != nil {
 			return err

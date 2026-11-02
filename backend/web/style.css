@@ -21,6 +21,8 @@
   --red: #ffad94;
   color-scheme: dark;
 }
+.catalog-name input { flex: 1; width: 0; min-width: 0; }
+.category-ai { flex-shrink: 0; }
 * {
   box-sizing: border-box;
 }
