@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -35,6 +36,11 @@ func TestCategoryStyleValidatesCachesAndSharesBudget(t *testing.T) {
 	proposed.Store(styles)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		var payload map[string]any
+		json.NewDecoder(r.Body).Decode(&payload)
+		if bytes.Contains(jsonBytes(payload["tools"]), []byte(`"enum"`)) {
+			t.Error("large catalog enums break Gemini's tool schema; validate returned IDs in the backend")
+		}
 		respond(w, map[string]any{"choices": []any{map[string]any{"message": map[string]any{"tool_calls": []any{map[string]any{"function": map[string]any{"name": "suggest_category_styles", "arguments": string(jsonBytes(map[string]any{"suggestions": proposed.Load()}))}}}}}}, "usage": map[string]any{"cost": 0.0001}})
 	}))
 	defer provider.Close()
