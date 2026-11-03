@@ -27,7 +27,9 @@ test("connected import shows every period even while an older sync is in flight"
   const file = await context.request.post("/api/local-files/export", { data: { ...local.state, entries } });
   expect(file.ok()).toBeTruthy();
   await page.getByRole("link", { name: "Операции", exact: true }).click();
+  await page.getByRole("button", { name: "Фильтры", exact: true }).click();
   await page.getByLabel("Тип операции").selectOption("income");
+  await page.getByRole("button", { name: "Применить", exact: true }).click();
   await page.getByRole("searchbox").fill("No matching records");
   const upload = async () => {
     await page.getByRole("link", { name: "Настройки", exact: true }).click();
@@ -57,7 +59,7 @@ test("connected import shows every period even while an older sync is in flight"
     await expect(page.getByRole("heading", { name: "Операции", exact: true })).toBeVisible();
     await expect(page.locator(".entry")).toHaveCount(3);
     await expect(page.getByRole("searchbox")).toHaveValue("");
-    await expect(page.getByLabel("Тип операции")).toHaveValue("");
+    await expect(page.locator(".filter-count")).toHaveCount(0);
   } finally { release(); }
   await expect.poll(() => page.evaluate(async () => (await (await import("/db.js")).load()).state.entries.length)).toBe(3);
   await page.getByRole("button", { name: "Выбрать период", exact: true }).click();

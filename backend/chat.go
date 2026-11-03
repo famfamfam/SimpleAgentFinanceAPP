@@ -30,6 +30,7 @@ type ChatMessage struct {
 	CreatedAt   time.Time        `json:"createdAt"`
 	Seq         int64            `json:"seq"`
 	Deleted     bool             `json:"deleted"`
+	Expired     bool             `json:"expired,omitempty"`
 	Audio       bool             `json:"audio,omitempty"`
 	Media       *ChatMedia       `json:"media,omitempty"`
 	ReplyTo     string           `json:"replyTo,omitempty"`
@@ -167,6 +168,7 @@ func (a *App) chatHistory(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		m.Audio, m.Media, m.Result, m.ReplyTo = body.Audio, body.Media, body.Result, body.ReplyTo
+		m.Expired = body.Expired
 		if err = json.Unmarshal(ids, &m.AppliedIDs); err != nil {
 			return err
 		}
@@ -402,7 +404,7 @@ func (a *App) deleteChat(w http.ResponseWriter, r *http.Request) error {
 		}
 		epoch++
 	}
-	rows, err := tx.Query(r.Context(), `SELECT id,task_id,COALESCE(NULLIF(body->>'replyTo',''),id) FROM chat_messages WHERE user_id=$1 AND book_id=$2 AND NOT deleted AND ($3 OR id=ANY($4)) ORDER BY id`, u.ID, book, in.Clear, in.IDs)
+	rows, err := tx.Query(r.Context(), `SELECT id,task_id,COALESCE(NULLIF(body->>'replyTo',''),id) FROM chat_messages WHERE user_id=$1 AND book_id=$2 AND (NOT deleted OR body->>'expired'='true') AND ($3 OR id=ANY($4)) ORDER BY id`, u.ID, book, in.Clear, in.IDs)
 	if err != nil {
 		return err
 	}
@@ -529,13 +531,16 @@ func (a *App) applyAssistantTask(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 	if requestID != in.RequestID {
-		return apiError{409, "Черновик обновлён на другом устройстве"}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(409)
+		respond(w, map[string]string{"error": "Черновик обновлён на другом устройстве", "code": "task_changed"})
+		return nil
 	}
 	var pending chatContext
 	if err = json.Unmarshal(raw, &pending); err != nil {
 		return err
 	}
-	if len(in.Commands) == 0 && (pending.Category == nil || pending.Category.ExistingID == "" || len(pending.Entries) > 0) {
+	if len(in.Commands) == 0 && (pending.Category == nil || len(pending.Entries) > 0) {
 		return bad("Нет записей для сохранения")
 	}
 	allowed := map[string]bool{}
@@ -552,7 +557,7 @@ func (a *App) applyAssistantTask(w http.ResponseWriter, r *http.Request) error {
 			return bad("Помощник может только создавать подготовленные записи")
 		}
 		seen[item.ID] = true
-		if (c.Entity == "entry" && !allowed[item.ID]) || (c.Entity == "category" && (pending.Category == nil || pending.Category.ExistingID != "" || item.ID != pending.Category.ID)) || (c.Entity != "entry" && c.Entity != "category") {
+		if (c.Entity == "entry" && !allowed[item.ID]) || (c.Entity == "category" && (pending.Category == nil || item.ID != pending.Category.ID)) || (c.Entity != "entry" && c.Entity != "category") {
 			return bad("Запись не относится к задаче")
 		}
 		ids = append(ids, item.ID)
@@ -814,7 +819,11 @@ func (a *App) cleanupChat(ctx context.Context) error {
 			_, err = tx.Exec(ctx, `UPDATE chat_heads SET seq=seq+1 WHERE user_id=$1 AND book_id=$2`, s.user, s.book)
 		}
 		if err == nil {
-			_, err = tx.Exec(ctx, `UPDATE assistant_tasks SET status='cancelled',context='{}' WHERE user_id=$1 AND book_id=$2 AND status='open' AND id IN(SELECT task_id FROM chat_messages WHERE user_id=$1 AND book_id=$2 AND created_at<now()-interval '90 days')`, s.user, s.book)
+			// Expiry removes chat text, not the right to submit an already prepared offline financial group.
+			_, err = tx.Exec(ctx, `UPDATE assistant_tasks t SET context=jsonb_build_object(
+			'entries',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',e->>'id')) FROM jsonb_array_elements(COALESCE(t.context->'entries','[]')) e),'[]'::jsonb),
+			'category',CASE WHEN jsonb_typeof(t.context->'category')='object' THEN jsonb_build_object('id',t.context->'category'->>'id','existingId',t.context->'category'->>'existingId') ELSE 'null'::jsonb END)
+			WHERE user_id=$1 AND book_id=$2 AND status='open' AND id IN(SELECT task_id FROM chat_messages WHERE user_id=$1 AND book_id=$2 AND NOT deleted AND created_at<now()-interval '90 days')`, s.user, s.book)
 		}
 		if err == nil {
 			_, err = tx.Exec(ctx, `DELETE FROM chat_media WHERE user_id=$1 AND book_id=$2 AND message_id IN(SELECT id FROM chat_messages WHERE user_id=$1 AND book_id=$2 AND created_at<now()-interval '90 days')`, s.user, s.book)
@@ -823,7 +832,7 @@ func (a *App) cleanupChat(ctx context.Context) error {
 			_, err = tx.Exec(ctx, `WITH doomed AS MATERIALIZED (
 			SELECT id,row_number() OVER(ORDER BY id) AS n FROM chat_messages WHERE user_id=$1 AND book_id=$2 AND NOT deleted AND created_at<now()-interval '90 days'),
 			head AS (UPDATE chat_heads SET seq=seq+(SELECT count(*) FROM doomed) WHERE user_id=$1 AND book_id=$2 RETURNING seq)
-			UPDATE chat_messages m SET deleted=true,text='',transcript='',body='{}',seq=head.seq-(SELECT count(*) FROM doomed)+doomed.n FROM head,doomed
+			UPDATE chat_messages m SET deleted=true,text='',transcript='',body='{"expired":true}',seq=head.seq-(SELECT count(*) FROM doomed)+doomed.n FROM head,doomed
 			WHERE m.user_id=$1 AND m.book_id=$2 AND m.id=doomed.id`, s.user, s.book)
 		}
 		if err == nil {

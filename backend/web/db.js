@@ -252,7 +252,7 @@ export async function saveMany(items, expectedBook, imported, assistantID) {
       marker = `ai-saved:${expectedBook}:${result.taskId || result.id}`;
       const saved = (await request(metaStore.get(marker)))?.value;
       if (result.saved || saved) return saved || { ids: result.result.entries.map(e => e.id), alreadyApplied:true };
-      if ((!items.length && !result.result.category?.existingId) || items.length > 51) throw Error("Нет записей для сохранения");
+      if ((!items.length && (!result.result.category || result.result.entries.length)) || items.length > 51) throw Error("Нет записей для сохранения");
       const state = viewState(snapshot ? [snapshot] : [], all);
       for (const { entity, data } of items) {
         if (!uuid(data.id)) throw Error("Неверный ID записи");
@@ -384,6 +384,31 @@ export async function prepareBatch(expectedBook) {
     }
     if(!selected.length){const empty=groups.find(g=>readyGroup(g)&&g.commandIDs.length===0);if(empty)return selectGroup(empty);}
     return selected;
+  });
+}
+export async function failAIGroup(group,message,stale=false) {
+  return transaction(["meta","base","outbox","messages"],async tx=>{
+    const meta=tx.objectStore("meta"),settings=(await request(meta.get("settings"))).value;
+    if(settings.bookId!==group.bookId||settings.userId!==group.ownerId)return;
+    const outbox=tx.objectStore("outbox"),commands=await request(outbox.getAll()),base=await request(tx.objectStore("base").getAll()),state=viewState(base,commands);
+    const removed=new Set(group.commandIDs);let grew=true;
+    while(grew){grew=false;for(const c of commands)if(removed.has(c.depends)&&!removed.has(c.id)){removed.add(c.id);grew=true;}}
+    for(const id of removed)outbox.delete(id);
+    const all=(await request(meta.get("ai-results")))?.value || [];
+    meta.put({id:"ai-results",value:all.map(x=>{
+      if(x.id!==group.requestId||x.scope!==group.scope)return x;
+      const entries=x.result.entries.map(e=>state.entries.find(row=>row.id===e.id) || e),newCategory=commands.find(c=>group.commandIDs.includes(c.id)&&c.entity==="category");
+      const result={...x.result,entries,action:x.result.category?"category":"review",text:message};
+      return {...x,result,manual:true,cancelled:stale,saved:false,savedIDs:undefined,...(newCategory?{categoryDraft:state.categories.find(c=>c.id===newCategory.data.id)}:{})};
+    })});
+    const groups=(await request(meta.get("ai-groups")))?.value || [];
+    meta.put({id:"ai-groups",value:groups.filter(g=>g.scope!==group.scope||g.taskId!==group.taskId)});
+    meta.delete(`ai-saved:${group.bookId}:${group.taskId}`);
+    const messages=tx.objectStore("messages");
+    for(const m of await request(messages.index("scope").getAll(group.scope)))if(m.id===group.requestId||m.replyTo===group.requestId){
+      const output=all.find(x=>x.id===group.requestId&&x.scope===group.scope)?.result;
+      messages.put({...m,localSaved:false,status:stale?"cancelled":m.status,...(m.role==="assistant"&&output?{text:message,result:{...output,action:output.category?"category":"review",text:message}}:{})});
+    }
   });
 }
 export async function accept(snapshot, expectedBook, appliedTask) {
@@ -637,7 +662,7 @@ export async function restore(backup) {
     if(blobData)record.blob=decode(blobData);if(wavData)record.wav=decode(wavData);return record;
   });
   await transaction(["base", "outbox", "meta", "messages", "media"], async (tx) => {
-    const meta=tx.objectStore("meta"),preserved=(await request(meta.getAll())).filter(m=>m.id.startsWith("chat:")||m.id.startsWith("chat-delete:")||m.id.startsWith("ai-saved:"));
+    const meta=tx.objectStore("meta"),preserved=(await request(meta.getAll())).filter(m=>m.id.startsWith("chat:")||m.id.startsWith("chat-delete:")||m.id.startsWith("chat-upload:")||m.id.startsWith("ai-saved:"));
     for (const name of ["base", "outbox", "meta"]) tx.objectStore(name).clear();
     tx.objectStore("base").put({ id: "snapshot", data: stateFromRows(rows) });
     for (const [store, items] of [
@@ -647,7 +672,8 @@ export async function restore(backup) {
       for (const item of items) tx.objectStore(store).put(item);
     for(const item of preserved){
       const restored=backup.meta.find(m=>m.id===item.id);
-      if(!item.id.startsWith("chat:") || !restored || item.value.epoch>=restored.value.epoch)meta.put(item);
+      if(item.id.startsWith("chat-upload:"))meta.put({...item,value:[...new Set([...item.value,...(restored?.value || [])])]});
+      else if(!item.id.startsWith("chat:") || !restored || item.value.epoch>=restored.value.epoch)meta.put(item);
     }
     const messages=tx.objectStore("messages"),media=tx.objectStore("media");
     for(const m of backup.messages || []){
@@ -655,15 +681,24 @@ export async function restore(backup) {
       if(!existing || (!existing.deleted && existing.seq<m.seq))messages.put({...m,cachedAudio:!!backup.media?.find(a=>a.key===m.key&&(a.blobData||a.wavData))});
     }
     for(const record of attachments){
-      const m=await request(messages.get(record.key));if(m&&!m.deleted&&!await request(media.get(record.key)))media.put(record);
+      const m=await request(messages.get(record.key));if(((m&&!m.deleted)||record.legacy)&&!await request(media.get(record.key)))media.put(record);
     }
     const groups=(await request(meta.get("ai-groups")))?.value || [],rejected=[];
-    for(const group of groups){const m=await request(messages.get(`${group.scope}:${group.requestId}`));if(m?.deleted||m?.status==="cancelled")rejected.push(group);}
+    for(const group of groups){const m=await request(messages.get(`${group.scope}:${group.requestId}`));if(m?.localDelete||m?.status==="cancelled"||(m?.deleted&&!m.expired))rejected.push(group);}
     if(rejected.length){
       const ids=new Set(rejected.flatMap(g=>g.commandIDs)),all=await request(tx.objectStore("outbox").getAll());
       let grew=true;while(grew){grew=false;for(const c of all)if(ids.has(c.depends)&&!ids.has(c.id)){ids.add(c.id);grew=true;}}
       for(const id of ids)tx.objectStore("outbox").delete(id);
       meta.put({id:"ai-groups",value:groups.filter(g=>!rejected.includes(g))});
+    }
+    for(const key of ["ai-queue","ai-results"]){
+      const all=(await request(meta.get(key)))?.value || [],kept=[];
+      for(const item of all){
+        const id=item.input?.id || item.id;
+        if(item.scope){const m=await request(messages.get(`${item.scope}:${id}`));if(m?.localDelete||m?.status==="cancelled"||(m?.deleted&&!m.expired))continue;}
+        kept.push(key==="ai-results"&&item.contextMode!=="explicit"?{...item,manual:true}:item);
+      }
+      meta.put({id:key,value:kept});
     }
   });
 }

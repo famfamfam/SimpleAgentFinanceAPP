@@ -794,7 +794,7 @@ func (a *App) applyInTx(ctx context.Context, tx pgx.Tx, user, book string, comma
 			out.Revision++
 		}
 		if atomic && result.Status != "ok" {
-			return out, bad("Импорт отменен: " + result.Status + " " + result.Error)
+			return out, bad("Изменения не применены: " + result.Status + " " + result.Error)
 		}
 		encoded, _ := json.Marshal(result)
 		if _, err = tx.Exec(ctx, `INSERT INTO mutations(book_id,id,user_id,request_hash,result) VALUES($1,$2,$3,$4,$5)`, book, c.ID, user, fingerprint, encoded); err != nil {

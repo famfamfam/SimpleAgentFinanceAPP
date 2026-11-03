@@ -52,7 +52,7 @@ let current,
   entryReturn = null,
   updateReady = false,
   applyingUpdate = false;
-let chatMessages=[],chatMore=false,chatLimit=50,chatScope="",selectedMessages=new Set(),selectingMessages=false,
+let chatMessages=[],chatMore=false,chatLimit=50,chatScope="",selectedMessages=new Set(),selectingMessages=false,editingCategory="",
   quotedMessages=[],chatContext=null,legacyView=false,legacyRows=[],submittingAI=false,recordingDone,resolveRecording;
 const icon = (name, cls = "") =>
   `<svg class="svg ${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name] || paths.dots}"/></svg>`;
@@ -90,7 +90,15 @@ function toast(message) {
 function fail(error) {
   toast(error?.message || String(error));
 }
-async function refresh() {
+let refreshing, refreshAgain=false;
+function refresh() {
+  refreshAgain=true;
+  if(!refreshing)refreshing=(async()=>{
+    do {refreshAgain=false;await refreshView();} while(refreshAgain);
+  })().finally(()=>{refreshing=null;});
+  return refreshing;
+}
+async function refreshView() {
   current = await db.load();
   if (draftBook !== current.settings.bookId) {
     draftBook = current.settings.bookId;
@@ -103,7 +111,7 @@ async function refresh() {
   current.settings.aiPending = aiQueue.length;
   aiResults = (await db.meta("ai-results")) || [];
   const scope=chat.scopeOf(current.settings);
-  if(chatScope!==scope){chatScope=scope;chatLimit=50;selectedMessages.clear();selectingMessages=false;quotedMessages=[];legacyView=false;}
+  if(chatScope!==scope){chatScope=scope;chatLimit=50;selectedMessages.clear();selectingMessages=false;editingCategory="";quotedMessages=[];legacyView=false;categoryDrafts.clear();}
   if(view==="assistant"){
     const page=await chat.messages(current.settings,chatLimit);chatMessages=page.messages;chatMore=page.more;
     const context=await db.meta("ai-context:"+current.settings.bookId);
@@ -317,8 +325,8 @@ async function legacyMessages() {
   const rows=[];
   for(const x of results){
     const createdAt=new Date(x.createdAt || Date.now()).toISOString(),taskId=x.taskId || x.id;
-    if(!x.deletedUser)rows.push({id:x.id,taskId,role:"user",text:x.prompt || "",audio:!!x.audio,legacyAudio:x.audio,transcript:x.result.transcript || "",createdAt,legacy:true,source:x});
-    if(!x.deletedReply)rows.push({id:await derivedID(x.id,100),taskId,role:"assistant",text:x.saved?"Операции добавлены":x.result.text,result:x.result,replyTo:x.id,createdAt,legacy:true,source:x,status:x.saved?"applied":x.importedScope?"cancelled":"legacy"});
+    if(!x.deletedUser)rows.push({id:x.id,key:x.legacyMediaKey,taskId,role:"user",text:x.prompt || "",audio:!!x.audio || !!x.legacyMediaKey,legacyAudio:x.audio,legacyMediaKey:x.legacyMediaKey,cachedAudio:!!x.legacyMediaKey,transcript:x.result.transcript || "",createdAt,legacy:true,source:x});
+    if(!x.deletedReply)rows.push({id:await derivedID(x.id,100),taskId,role:"assistant",text:x.saved?"Операции добавлены":x.result.text,result:x.result,replyTo:x.id,createdAt,legacy:true,source:x,status:x.saved?"applied":x.cancelled||x.importedScope?"cancelled":"legacy"});
   }
   for(const x of aiQueue.filter(x=>x.input.contextMode!=="explicit"))rows.push({id:x.input.id,taskId:x.input.taskId || x.input.id,role:"user",text:x.input.text,audio:!!x.input.audio,legacyAudio:x.input.audio,createdAt:new Date(x.createdAt || Date.now()).toISOString(),legacy:true,queued:true});
   return rows.sort((a,b)=>a.createdAt.localeCompare(b.createdAt)|| (a.taskId===b.taskId?(a.role==="user"?-1:1):a.id.localeCompare(b.id)));
@@ -334,7 +342,7 @@ function messageAudio(m) {
   const cached=audioURLs.get(m.key);
   if(cached){usedAudio.add(m.key);return `<audio controls preload="none" src="${cached.url}" data-audio-key="${esc(m.key)}" aria-label="Прослушать голосовое сообщение"></audio>`;}
   if(!navigator.onLine&&!m.cachedAudio)return '<p class="small">Аудио не скачано · нужен интернет</p>';
-  return btn("chat-play",icon("play")+"Прослушать","secondary chat-play",`data-id="${m.id}" aria-label="Прослушать голосовое сообщение"`);
+  return btn(m.legacyMediaKey?"chat-play-legacy":"chat-play",icon("play")+"Прослушать","secondary chat-play",`data-id="${m.id}" aria-label="Прослушать голосовое сообщение"`);
 }
 function messageActions(m) {
   const result=m.result;if(!result)return "";
@@ -343,8 +351,9 @@ function messageActions(m) {
   const applied=m.status==="applied"||m.localSaved||saved?.saved;
   const id=m.replyTo || m.source?.id;
   if(cancelled)return m.legacy?'<p class="small spaced">Прежний результат · без повторного выполнения</p>':'<p class="small spaced">Задача отменена</p>';
-  if(applied)return `${btn("ai-review","Посмотреть операции","secondary spaced",`data-id="${esc(id)}"`)}<p class="small spaced">${result.category?"Категория подтверждена":"Операции добавлены"}</p>`;
-  if(result.category)return btn("ai-category","Выбрать оформление категории","secondary spaced",`data-id="${esc(id)}"`);
+  if(applied)return result.entries?.length?btn("ai-review","Посмотреть операции","secondary spaced",`data-id="${esc(id)}"`):"";
+  if(chatMessages.some(other=>other.role==="assistant"&&other.taskId===m.taskId&&other.replyTo!==m.replyTo&&Date.parse(other.createdAt)>Date.parse(m.createdAt)))return '<p class="small spaced">Уточнение продолжено в следующем сообщении</p>';
+  if(result.category)return categoryProposalHTML(m);
   const choices=result.question?.choices || [];
   let html=choices.length?`<div class="clarification-choices">${choices.map(c=>btn("ai-choice",esc(c.label),"secondary",`data-id="${esc(id)}" data-category="${esc(c.categoryId)}"`)).join("")}</div>`:"";
   if(result.action==="clarify"&&chatContext?.taskId!==m.taskId)html+=btn("chat-continue","Ответить на уточнение","text-button spaced",`data-id="${m.id}"`);
@@ -353,8 +362,10 @@ function messageActions(m) {
 }
 function chatMessageHTML(m) {
   const queued=aiQueue.find(x=>x.input.id===m.id),selected=selectedMessages.has(m.id);
+  const local=aiResults.find(x=>x.id===m.replyTo&&x.scope===chatScope),completed=m.status!=="cancelled"&&!local?.cancelled&&(m.status==="applied"||m.localSaved||local?.saved);
+  const answer=completed&&m.result?.category?"Категория подтверждена":completed&&m.result?.entries?.length?"Операции добавлены":m.text;
   const queueHTML=queued?`<div class="ai-queued"><p class="small" role="status">${esc(queued.error || (aiInFlight===m.id?(m.audio?"Отправляется голос · обрабатывается":"Обрабатывается"):queued.paused?"Отправка приостановлена":"В очереди"))}</p>${queued.error||queued.paused?btn("ai-retry","Повторить","text-button",`data-id="${m.id}"`):""}</div>`:"";
-  const body=m.role==="user"?`${m.text?`<p>${esc(m.text)}</p>`:""}${m.audio?`<span class="small">Голосовое сообщение</span>${messageAudio(m)}`:""}${m.transcript?`<p class="voice-transcript">${esc(m.transcript)}</p>`:""}${queueHTML}`:`<p>${esc(m.status==="applied"&&!m.result?.category&&m.result?.entries?.length?"Операции добавлены":m.text)}</p>${messageActions(m)}`;
+  const body=m.role==="user"?`${m.text?`<p>${esc(m.text)}</p>`:""}${m.audio?`<span class="small">Голосовое сообщение</span>${messageAudio(m)}`:""}${m.transcript?`<p class="voice-transcript">${esc(m.transcript)}</p>`:""}${queueHTML}`:`<p>${esc(answer)}</p>${messageActions(m)}`;
   return `<article class="chat-message ${m.role==="user"?"chat-user":"assistant-result"} ${selected?"message-selected":""}" data-message-id="${m.id}" aria-label="${m.role==="user"?"Ваше сообщение":"Ответ помощника"}">${selectingMessages?btn("chat-select",selected?"✓":"○","message-select",`data-id="${m.id}" aria-label="Выбрать сообщение" aria-pressed="${selected}"`):""}<div class="message-body">${body}</div><div class="message-meta">${messageTime(m)}${btn(selectingMessages?"chat-select":"chat-message-menu",icon("dots"),"icon-button",`data-id="${m.id}" aria-label="${selectingMessages?"Выбрать сообщение":"Действия с сообщением"}"`)}</div></article>`;
 }
 function assistantView() {
@@ -401,12 +412,14 @@ async function deleteMessages(ids,clear=false) {
   modal(clear?"Очистить переписку?":"Удалить сообщения?",`<form><p>${clear?"Будут удалены сообщения этой книги":"Выбрано сообщений: "+ids.length}${legacy?" на этом устройстве":" на всех ваших устройствах"}. Незавершённые запросы отменятся.</p><p class="small spaced">Уже сохранённые операции и категории останутся в книге.</p><p class="form-error"></p><div class="form-actions">${btn("close","Отмена")}<button type="submit" class="danger">Удалить</button></div></form>`,async()=>{
     if(legacy){
       const selected=new Set(ids),rows=legacyRows.filter(m=>clear||selected.has(m.id));
-      await db.transaction(["meta"],async tx=>{
+      await db.transaction(["meta","media"],async tx=>{
         const s=tx.objectStore("meta"),results=(await db.request(s.get("ai-results")))?.value || [];
         const next=results.map(x=>{
           if(x.bookId!==settings.bookId || x.contextMode==="explicit")return x;
           const user=rows.some(m=>m.id===x.id),reply=rows.some(m=>m.replyTo===x.id);
-          return {...x,...(user?{deletedUser:true,prompt:"",audio:undefined}:{}),...(reply?{deletedReply:true}:{}),manual:true};
+          if(!user&&!reply)return x;
+          if(user&&x.legacyMediaKey)tx.objectStore("media").delete(x.legacyMediaKey);
+          return {...x,...(user?{deletedUser:true,prompt:"",audio:undefined,legacyMediaKey:undefined}:{}),...(reply?{deletedReply:true}:{}),manual:true,cancelled:!x.saved,result:!x.saved?{...x.result,action:"answer"}:x.result};
         }).filter(x=>!x.deletedUser||!x.deletedReply);
         s.put({id:"ai-results",value:next});
         const queue=(await db.request(s.get("ai-queue")))?.value || [];
@@ -453,14 +466,117 @@ async function importLegacyHistory() {
     for(let i=0;i<wire.length;i+=50)await api(`/api/books/${settings.bookId}/chat/import`,{epoch:head.epoch,messages:wire.slice(i,i+50)},undefined,settings.userId);
     await chat.accept(settings,await api(`/api/books/${settings.bookId}/chat`,undefined,undefined,settings.userId));
     const uploaded=new Set();
-    for(const m of recent)if(m.legacyAudio&&Date.now()-Date.parse(m.createdAt)<30*86400000){
-      const response=await fetch(`/api/books/${settings.bookId}/chat/media/${m.id}`,{method:"PUT",headers:{"Content-Type":"audio/wav","X-Finance-User":settings.userId},body:chat.base64Blob(m.legacyAudio),credentials:"same-origin",signal:AbortSignal.timeout(20000)});
+    for(const m of recent)if((m.legacyAudio||m.legacyMediaKey)&&Date.now()-Date.parse(m.createdAt)<30*86400000){
+      const blob=m.legacyAudio?chat.base64Blob(m.legacyAudio):(await chat.media({userId:"legacy",bookId:settings.bookId},m.id))?.blob;
+      if(!blob)continue;
+      const response=await fetch(`/api/books/${settings.bookId}/chat/media/${m.id}`,{method:"PUT",headers:{"Content-Type":"audio/wav","X-Finance-User":settings.userId},body:blob,credentials:"same-origin",signal:AbortSignal.timeout(20000)});
+      if(response.status===410)continue;
       if(!response.ok)throw Error("Текст перенесён, но аудио пока не удалось загрузить. Повторите перенос позже");
+      await chat.cacheMedia(settings,m.id,blob,true);
       uploaded.add(m.id);
     }
-    await db.transaction(["meta"],async tx=>{const s=tx.objectStore("meta"),all=(await db.request(s.get("ai-results")))?.value || [];s.put({id:"ai-results",value:all.map(x=>x.bookId===settings.bookId&&x.contextMode!=="explicit"?{...x,manual:true,importedScope:scope,...(uploaded.has(x.id)?{audio:undefined}:{})}:x)});});
+    await db.transaction(["meta","media"],async tx=>{
+      const s=tx.objectStore("meta"),all=(await db.request(s.get("ai-results")))?.value || [];
+      const next=all.map(x=>{
+        if(x.bookId!==settings.bookId||x.contextMode==="explicit")return x;
+        if(uploaded.has(x.id)&&x.legacyMediaKey)tx.objectStore("media").delete(x.legacyMediaKey);
+        return {...x,manual:true,importedScope:scope,...(uploaded.has(x.id)?{audio:undefined,legacyMediaKey:undefined}:{})};
+      });
+      s.put({id:"ai-results",value:next});
+    });
     dialog.close();legacyView=false;await refresh();syncChat().catch(fail);toast("Переписка перенесена");
   });
+}
+
+const categoryDrafts=new Map();
+function categoryDraft(message) {
+  const id=message.replyTo,key=chatScope+":"+id;
+  let draft=categoryDrafts.get(key);
+  if(!draft){
+    const saved=aiResults.find(x=>x.id===id&&x.scope===chatScope),proposed=message.result.category;
+    draft={key,id,bookId:current.settings.bookId,ownerId:current.settings.userId,taskId:message.taskId,
+      name:proposed.name,kind:proposed.kind,icon:"dots",color:favoriteColors[0],styles:[],selected:0,generation:0,busy:false,creating:false,styleChosen:!!saved?.categoryDraft};
+    const cached=message.categoryStyle || saved?.categoryDraft;
+    if(cached){const {name,kind,icon,color,styles}=cached;Object.assign(draft,{name,kind,icon,color,styles:styles || [],styleChosen:true});}
+    categoryDrafts.set(key,draft);
+    if(!proposed.existingId&&!cached&&saved?.categoryStylePending)queueMicrotask(async()=>{
+      try {
+        await db.transaction(["meta"],async tx=>{const s=tx.objectStore("meta"),all=(await db.request(s.get("ai-results")))?.value || [];s.put({id:"ai-results",value:all.map(x=>x.id===id&&x.scope===chatScope?{...x,categoryStylePending:false}:x)});});
+        await suggestCategoryStyles(draft);
+      }catch(error){fail(error);}
+    });
+  }
+  return draft;
+}
+const matchingCategory=draft=>current.state.categories.find(c=>!c.deleted&&c.kind===draft.kind&&c.name.trim().toLocaleLowerCase()===draft.name.trim().toLocaleLowerCase());
+function categoryProposalHTML(message) {
+  const draft=categoryDraft(message),existing=matchingCategory(draft);
+  const style=existing || draft;
+  return `<div class="chat-category" data-category-card="${draft.id}"><h3>${existing?"Категория уже есть":"Новая категория"}</h3><label for="chat-category-name-${draft.id}">Название</label><input id="chat-category-name-${draft.id}" data-category-field="name" data-id="${draft.id}" value="${esc(draft.name)}" maxlength="80" enterkeyhint="done"><label for="chat-category-kind-${draft.id}">Тип</label><select id="chat-category-kind-${draft.id}" data-category-field="kind" data-id="${draft.id}"><option value="expense" ${draft.kind==="expense"?"selected":""}>Расходы</option><option value="income" ${draft.kind==="income"?"selected":""}>Доходы</option></select><div class="category-proposal-preview">${coloredIcon(style)}<span>${esc(existing?"Будет использована существующая категория":draft.name || "Категория")}</span></div>${existing?"":`<div class="category-style-options" role="group" aria-label="Оформление категории">${draft.styles.map((v,i)=>btn("chat-category-style",`${coloredIcon(v)}<span>${esc(iconNames[v.icon] || v.icon)}</span>`,"category-style-choice",`data-id="${draft.id}" data-index="${i}" aria-pressed="${draft.icon===v.icon&&draft.color===v.color}"`)).join("")}</div><p class="small" role="status">${draft.busy?"Подбираем три варианта…":draft.error?esc(draft.error):"Значок и цвет можно выбрать вручную"}</p><div class="category-proposal-tools">${btn("chat-category-suggest",icon("spark")+(draft.styles.length?"Другие варианты":"Подобрать с ИИ"),"text-button",`data-id="${draft.id}" ${draft.creating||draft.busy||!draft.name.trim()?"disabled":""}`)}${btn("chat-category-manual","Выбрать вручную","text-button",`data-id="${draft.id}"`)}</div>`}${btn("chat-category-create",existing?"Использовать":message.result.receipt&&message.result.entries.length?"Проверить чек и создать":"Создать","primary full",`data-id="${draft.id}" ${draft.creating||(!existing&&!draft.styleChosen)||!draft.name.trim()?"disabled":""}`)}</div>`;
+}
+function categoryStyleInput(id,name,kind,exclude=[],categoryId="") {
+  return {id,name,kind,
+    icons:[...new Set(icons)].map(id=>({id,label:iconNames[id] || id})),colors:favoriteColors,
+    categories:current.state.categories.filter(c=>!c.deleted&&c.id!==categoryId).map(({name,kind,icon,color})=>({name,kind,icon,color})),exclude};
+}
+async function requestCategoryStyles(bookId,ownerId,input) {
+  if(current.settings.bookId!==bookId||current.settings.userId!==ownerId)throw Error("Книга или пользователь изменились");
+  const result=await api(`/api/books/${bookId}/category-style`,input,undefined,ownerId);
+  if(!Array.isArray(result.suggestions)||result.suggestions.length!==3||result.suggestions.some(v=>!icons.includes(v?.icon)||!favoriteColors.includes(v?.color)))throw Error("ИИ вернул недоступное оформление. Выберите вручную или повторите подбор");
+  return result.suggestions;
+}
+async function suggestCategoryStyles(draft) {
+  if(draft.busy||!draft.name.trim())return;
+  if(draft.bookId!==current.settings.bookId||draft.ownerId!==current.settings.userId)return;
+  if(!navigator.onLine){draft.error="Для подбора нужен интернет. Ручной выбор доступен";render();return;}
+  const generation=draft.generation,key=draft.key,name=draft.name.trim(),kind=draft.kind;
+  draft.busy=true;draft.error="";if(view==="assistant")render();
+  try {
+    draft.styleInput ||= categoryStyleInput(crypto.randomUUID(),name,kind,draft.styles);
+    const styles=await requestCategoryStyles(draft.bookId,draft.ownerId,draft.styleInput);
+    if(categoryDrafts.get(key)!==draft||draft.generation!==generation||chatScope+":"+draft.id!==key||!document.querySelector(`[data-category-card="${draft.id}"]`))return;
+    draft.styles=styles;draft.icon=styles[0].icon;draft.color=styles[0].color;draft.selected=0;draft.styleInput=null;draft.styleChosen=true;
+    await saveCategoryStyleDraft(draft);
+  }catch(error){if(draft.generation===generation){draft.error=error.message;fail(error);}}
+  finally {draft.busy=false;if(view==="assistant"&&categoryDrafts.get(key)===draft&&chatScope+":"+draft.id===key)render();}
+}
+function currentCategoryDraft(id) {return categoryDrafts.get(chatScope+":"+id);}
+async function saveCategoryStyleDraft(draft) {
+  const scope=chat.scopeOf({userId:draft.ownerId,bookId:draft.bookId}),key=chat.messageKey(scope,await derivedID(draft.id,100));
+  const {name,kind,icon,color,styles,styleChosen}=draft;
+  if(!styleChosen)return;
+  await db.transaction(["messages"],async tx=>{const s=tx.objectStore("messages"),m=await db.request(s.get(key));if(m&&!m.deleted&&m.status!=="cancelled")s.put({...m,categoryStyle:{name,kind,icon,color,styles}});});
+}
+async function manualCategoryStyle(id) {
+  const draft=currentCategoryDraft(id);if(!draft)return;
+  draft.generation++;
+  const saved=await ensureAssistant(id);
+  catalogForm("category",undefined,{draft:{id:saved.result.category.id,name:draft.name,kind:draft.kind,icon:draft.icon,color:draft.color,version:0,deleted:false},
+    prepare:async next=>{if(chatScope+":"+id!==draft.key)throw Error("Книга изменилась");const {name,kind,icon,color}=next;Object.assign(draft,{name,kind,icon,color,generation:draft.generation+1,error:"",styleChosen:true,styleInput:null});await saveCategoryStyleDraft(draft);dialog.close();render();}});
+}
+async function createAssistantCategory(id) {
+  const draft=currentCategoryDraft(id);if(!draft||draft.creating)return;
+  const saved=await ensureAssistant(id),settings={...current.settings};
+  if(draft.key!==chat.scopeOf(settings)+":"+id)throw Error("Книга изменилась");
+  const existing=matchingCategory(draft),proposed=saved.result.category;
+  if(!existing&&!draft.styleChosen)throw Error("Выберите значок и цвет категории");
+  const category=existing || {id:proposed.id,name:draft.name.trim(),kind:draft.kind,icon:draft.icon,color:draft.color,version:0,deleted:false};
+  if(!category.name||[...category.name].length>80||(!existing&&(!icons.includes(category.icon)||!/^#[0-9a-f]{6}$/i.test(category.color))))throw Error("Проверьте название, значок и цвет категории");
+  const entries=saved.result.entries.map(e=>e.categoryId===proposed.id?{...e,categoryId:category.id,kind:category.kind,note:e.note || "",tags:e.tags || ""}:{...e,note:e.note || "",tags:e.tags || ""});
+  const categories=existing?[]:[category];
+  const validation={...current.state,categories:[...current.state.categories,...categories]};
+  for(const entry of entries)validateEntry(entry,validation);
+  draft.creating=true;draft.generation++;render();
+  try {
+    if(saved.result.receipt&&entries.length){
+      await db.transaction(["meta"],async tx=>{const s=tx.objectStore("meta"),all=(await db.request(s.get("ai-results")))?.value || [];s.put({id:"ai-results",value:all.map(x=>x.id===id&&x.scope===saved.scope?{...x,categoryDraft:category,pendingCategories:categories,result:{...x.result,entries}}:x)});});
+      await refresh();await aiReview(id);return;
+    }
+    const result=await db.saveAssistant(id,settings.bookId,entries,categories);
+    categoryDrafts.delete(draft.key);
+    if(entries.length){await finishAssistantNavigation(saved,result.ids.filter(id=>entries.some(e=>e.id===id)));}
+    else {await refresh();toast(existing?"Использована существующая категория":"Категория создана");backgroundSync();}
+  } finally {draft.creating=false;if(view==="assistant")render();}
 }
 
 function headerHTML(status, offline) {
@@ -474,7 +590,7 @@ function render() {
   const playback = [...document.querySelectorAll("audio[data-audio-key]")].map(el => ({ key:el.dataset.audioKey, time:el.currentTime, playing:!el.paused }));
   const oldLog = document.querySelector(".chat-messages"), scroll = oldLog ? { top:oldLog.scrollTop, bottom:oldLog.scrollHeight-oldLog.scrollTop-oldLog.clientHeight<80 } : null;
   const focused = document.activeElement;
-  const focusState = ["ai-text", "search"].includes(focused?.id)
+  const focusState = focused?.matches("#ai-text,#search,.chat-category input,.chat-category select")
     ? {
         id: focused.id,
         start: focused.selectionStart,
@@ -512,7 +628,7 @@ function render() {
     const next = document.getElementById(focusState.id);
     if (next) {
       next.focus({ preventScroll: true });
-      next.setSelectionRange(focusState.start, focusState.end);
+      if(focusState.start!=null&&next.setSelectionRange)next.setSelectionRange(focusState.start, focusState.end);
     }
   }
   paintColors();
@@ -1068,6 +1184,7 @@ function catalogForm(entity, id, context = {}) {
   const bookId = current.settings.bookId;
   const isAccount = entity === "account";
   const source = isAccount ? current.state.accounts : current.state.categories;
+  const ownerId=current.settings.userId;
   const existing = source.find((x) => x.id === id);
   const item = existing
     ? { ...existing }
@@ -1083,9 +1200,10 @@ function catalogForm(entity, id, context = {}) {
               color: colors[0],
               icon: "dots",
             }),
+        ...context.draft,
       };
   modal(
-    existing
+    context.prepare?"Оформление категории":existing
       ? "Изменить " + (isAccount ? "счет" : "категорию")
       : isAccount
         ? "Новый счет"
@@ -1110,6 +1228,7 @@ function catalogForm(entity, id, context = {}) {
         next.color = data.get("color");
         next.icon = data.get("icon");
       }
+      if(context.prepare){await context.prepare(next);return;}
       await db.save(entity, next, bookId);
       await refresh();
       if (context.saved) context.saved(next);
@@ -1118,6 +1237,7 @@ function catalogForm(entity, id, context = {}) {
     },
     context.cancel,
   );
+  if(context.prepare)dialog.querySelector('button[type="submit"]').textContent="Выбрать";
   if (!isAccount) {
     const filterIcons = () => {
       const query = dialog
@@ -1201,7 +1321,7 @@ function catalogForm(entity, id, context = {}) {
     aiButton.type = "button"; aiButton.className = "icon-button category-ai";
     aiButton.innerHTML = icon("spark"); aiButton.setAttribute("aria-label", "Подобрать значок и цвет с ИИ");
     name.after(aiButton);
-    let variants = [], previous = [], requestKey = "", pending = false, requestId = "", generation = 0;
+    let variants = [], previous = [], requestKey = "", pending = false, requestId = "", generation = 0,requestInput=null;
     const key = () => JSON.stringify([name.value.trim(), form.elements.kind.value]);
     const update = () => { aiButton.disabled = pending || !name.value.trim(); };
     name.addEventListener("input", () => { generation++; update(); });
@@ -1211,22 +1331,16 @@ function catalogForm(entity, id, context = {}) {
       if (!navigator.onLine) { toast("Для подбора через ИИ нужен интернет. Значок и цвет можно выбрать вручную."); return; }
       if (!current.settings.connected) { toast("Сначала подключите синхронизацию в настройках"); return; }
       const started = key(), revision = generation;
-      if (started !== requestKey) { variants = []; previous = []; requestId = ""; requestKey = started; }
+      if (started !== requestKey) { variants = []; previous = []; requestId = ""; requestInput=null;requestKey = started; }
       pending = true; update(); aiButton.setAttribute("aria-busy", "true");
       aiButton.innerHTML = '<span class="checking" aria-hidden="true"></span>';
       form.querySelector(".form-error").textContent = "";
       try {
         if (!variants.length) {
           requestId ||= crypto.randomUUID();
-          const result = await api(`/api/books/${bookId}/category-style`, {
-            id: requestId, name: name.value.trim(), kind: form.elements.kind.value,
-            icons: [...new Set(icons)].map(id => ({ id, label: iconNames[id] || id })), colors: favoriteColors,
-            categories: current.state.categories.filter(c => !c.deleted && c.id !== item.id).map(({ name, kind, icon, color }) => ({ name, kind, icon, color })),
-            exclude: previous,
-          });
-          if (!Array.isArray(result.suggestions) || result.suggestions.length !== 3 || result.suggestions.some(v => !icons.includes(v.icon) || !favoriteColors.includes(v.color)))
-            throw Error("ИИ вернул недоступное оформление. Выберите вручную или повторите подбор.");
-          variants = result.suggestions.slice(); previous = result.suggestions; requestId = "";
+          requestInput ||= categoryStyleInput(requestId,name.value.trim(),form.elements.kind.value,previous,item.id);
+          const suggestions=await requestCategoryStyles(bookId,ownerId,requestInput);
+          variants=suggestions.slice();previous=suggestions;requestId="";requestInput=null;
         }
         if (!dialog.open || !form.isConnected || current.settings.bookId !== bookId || key() !== started || revision !== generation) { variants = []; return; }
         const variant = variants.shift();
@@ -1639,13 +1753,16 @@ async function importFile(file) {
 }
 async function finishAssistant(saved, entries) {
   const result = await db.saveAssistant(saved.id, saved.bookId, entries.map(e => ({ ...e, note:e.note || "", tags:e.tags || "" })));
+  await finishAssistantNavigation(saved,result.ids);
+}
+async function finishAssistantNavigation(saved,ids) {
   const draft = await db.meta("entry-draft:" + saved.bookId);
   if (saved.entryDraftId && draft?.draft.id === saved.entryDraftId) {
     await db.setMeta("entry-draft:" + saved.bookId, null);
     if (entryReturn?.draft.id === saved.entryDraftId) entryReturn = null;
   }
-  const background = () => view !== "assistant" || dialog.open || !!aiText.trim() || !!aiAttachment || !!recording || (entryReturn && entryReturn.draft.id !== saved.entryDraftId);
-  await revealEntries(result.ids, saved.bookId, background);
+  const background = () => view !== "assistant" || dialog.open || selectingMessages || quotedMessages.length>0 || (editingCategory&&editingCategory!==saved.id) || !!aiText.trim() || !!aiAttachment || !!recording || (entryReturn && entryReturn.draft.id !== saved.entryDraftId);
+  await revealEntries(ids, saved.bookId, background);
   backgroundSync();
 }
 async function processAI() {
@@ -1667,6 +1784,7 @@ async function processAI() {
         const response = await api(`/api/books/${item.bookId}/assistant`, item.input.contextMode==="explicit"?await chat.inputFor(item):item.input,undefined,item.ownerId || current.settings.userId);
         if (item.input.image || item.receipt) { response.receipt = true; if(!response.category)response.action = "review"; }
         aiResults = item.input.contextMode==="explicit"?await chat.complete(item,response):await db.completeAI(item, response);
+        if(item.input.contextMode!=="explicit")chat.migrateLegacyAudio().then(()=>refresh()).catch(fail);
         const saved = aiResults.find(x=>x.id===item.input.id && x.bookId===item.bookId);
         if (saved && !saved.saved && response.action === "add" && !response.receipt) {
           try { await finishAssistant(saved,response.entries); } catch (error) {
@@ -1686,7 +1804,12 @@ async function processAI() {
       } finally { clearTimeout(progress);aiInFlight = ""; }
       await refresh();
     }
-  } finally { processAI.busy = false; }
+  } finally {
+    processAI.busy = false;
+    const pending=(await db.meta("ai-queue")) || [];
+    if(navigator.onLine&&current.settings.connected&&!current.settings.revoked&&!await chat.pendingDeletion(current.settings)&&pending.some(x=>x.bookId===current.settings.bookId&&(!x.ownerId||x.ownerId===current.settings.userId)&&!x.paused&&!(x.retryAt>Date.now())))
+      setTimeout(backgroundSync,0);
+  }
 }
 async function aiReview(id, asOne = false) {
   const bookId = current.settings.bookId;
@@ -1696,6 +1819,7 @@ async function aiReview(id, asOne = false) {
     await revealEntries(saved.savedIDs || saved.result.entries.map(e=>e.id),bookId);
     return;
   }
+  const reviewState={...current.state,categories:[...current.state.categories,...(saved.pendingCategories || [])]};
   const draft = asOne
     ? [
         {
@@ -1724,7 +1848,7 @@ async function aiReview(id, asOne = false) {
                   e.toAccountId,
                 )}</select>`
               : `<label>Категория</label><select name="category${i}"><option value="">Выберите категорию</option>${opts(
-                  current.state.categories.filter(
+                  reviewState.categories.filter(
                     (x) => !x.deleted && x.kind === e.kind,
                   ),
                   e.categoryId,
@@ -1747,7 +1871,7 @@ async function aiReview(id, asOne = false) {
         e.toAccountId = e.kind === "transfer" ? data.get("toAccount" + i) : "";
         e.note ||= "";
         e.tags ||= "";
-        validateEntry(e, current.state);
+        validateEntry(e, reviewState);
       }
       if (saved.result.total && cents(saved.result.total) !== total)
         throw Error(
@@ -1755,7 +1879,7 @@ async function aiReview(id, asOne = false) {
             saved.result.total +
             " ₽",
         );
-      await db.saveAssistant(saved.id, bookId, draft);
+      await db.saveAssistant(saved.id, bookId, draft,saved.pendingCategories || []);
       if (saved.entryDraftId && entryReturn?.draft.id === saved.entryDraftId) {
         await db.setMeta("entry-draft:" + bookId, null);
         entryReturn = null;
@@ -1766,6 +1890,7 @@ async function aiReview(id, asOne = false) {
       backgroundSync();
     },
   );
+  if(saved.pendingCategories?.length)dialog.querySelector('button[type="submit"]').textContent=`Создать категорию и сохранить (${draft.length})`;
   dialog
     .querySelector("[data-action=receipt-one]")
     ?.addEventListener("click", () => aiReview(id, true));
@@ -1849,7 +1974,7 @@ async function recordAudio() {
       console.warn("Voice preparation failed",error);
       if(bookId===current.settings.bookId&&aiAttachment){aiAttachment.error="Не удалось подготовить WAV. Запись можно прослушать и повторить подготовку";fail(Error(aiAttachment.error));}
       done(false);
-    } finally {attachmentBusy=false;if(view==="assistant")render();}
+    } finally {attachmentBusy=false;recordingDone=undefined;resolveRecording=undefined;if(view==="assistant")render();}
   };
   recorder.onerror=()=>{cancelRecording=true;stopVoice();release();attachmentBusy=false;done(false);fail(Error("Запись прервалась. Попробуйте ещё раз"));if(view==="assistant")render();};
   try {recorder.start();render();}
@@ -1860,6 +1985,7 @@ document.addEventListener("click", (event) => {
   const target = event.target.closest("[data-action]");
   if (!target) return;
   const action = target.dataset.action;
+  if(action.startsWith("chat-category-"))editingCategory=target.dataset.id;
   Promise.resolve(
     (async () => {
       if (
@@ -2307,17 +2433,26 @@ document.addEventListener("click", (event) => {
         case "chat-current": legacyView=false;selectingMessages=false;selectedMessages.clear();dialog.close();await refresh();break;
         case "chat-import": await importLegacyHistory();break;
         case "chat-older": await olderMessages();break;
+        case "chat-play-legacy":
         case "chat-play": {
           const settings={...current.settings},m=displayedMessage(target.dataset.id);if(!m)return;
           target.disabled=true;
           try {
-            const blob=await loadChatAudio(settings,m.id),latest=await chat.message(settings,m.id);
+            const blob=m.legacyMediaKey?(await chat.media({userId:"legacy",bookId:settings.bookId},m.id))?.blob:await loadChatAudio(settings,m.id),latest=m.legacyMediaKey?displayedMessage(m.id):await chat.message(settings,m.id);
+            if(!blob)throw Error("Эта запись больше не доступна на устройстве");
             if(!latest||latest.deleted||chat.scopeOf(current.settings)!==chat.scopeOf(settings))return;
             const cached=audioURLs.get(m.key);if(cached)URL.revokeObjectURL(cached.url);
             audioURLs.set(m.key,{audio:blob,url:URL.createObjectURL(blob)});render();
             document.querySelector(`audio[data-audio-key="${CSS.escape(m.key)}"]`)?.play().catch(()=>{});
           }finally{target.disabled=false;}break;
         }
+        case "chat-category-suggest": {const draft=currentCategoryDraft(target.dataset.id);if(draft)await suggestCategoryStyles(draft);break;}
+        case "chat-category-manual": await manualCategoryStyle(target.dataset.id);break;
+        case "chat-category-style": {
+          const draft=currentCategoryDraft(target.dataset.id),style=draft?.styles[Number(target.dataset.index)];
+          if(draft&&style){draft.icon=style.icon;draft.color=style.color;draft.styleChosen=true;draft.generation++;await saveCategoryStyleDraft(draft);render();}break;
+        }
+        case "chat-category-create": await createAssistantCategory(target.dataset.id);break;
         case "ai-choice": {
           const saved = await ensureAssistant(target.dataset.id);
           if (!saved || saved.saved || saved.result.receipt || !saved.result.question?.choices?.some(c=>c.categoryId===target.dataset.category)) return;
@@ -2341,6 +2476,9 @@ document.addEventListener("click", (event) => {
   ).catch(fail);
 });
 document.addEventListener("input", (event) => {
+  if(event.target.dataset.categoryField){
+    const draft=currentCategoryDraft(event.target.dataset.id);if(draft){draft[event.target.dataset.categoryField]=event.target.value;draft.generation++;draft.styleInput=null;draft.error="";if(!event.isComposing)render();}return;
+  }
   if (event.target.id === "ai-text") {
     aiText = event.target.value; resizeComposer();
     clearTimeout(draftTimer);
@@ -2357,6 +2495,9 @@ document.addEventListener("input", (event) => {
     document.querySelector("#list-total").textContent = entriesTotal();
   }
 });
+document.addEventListener("compositionend",event=>{if(event.target.dataset.categoryField)render();});
+document.addEventListener("keydown",event=>{if(event.target.matches('input[data-category-field]')&&event.key==="Enter"){event.preventDefault();event.target.blur();}});
+document.addEventListener("focusin",event=>{const card=event.target.closest?.('[data-category-card]');if(card)editingCategory=card.dataset.categoryCard;});
 document.addEventListener("change", (event) => {
   if (event.target.id === "overview-account") { account = event.target.value; pageIndex = 0; render(); }
 });
@@ -2365,6 +2506,7 @@ document.addEventListener("submit",async event=>{
   event.preventDefault();
   if(submittingAI)return;
   submittingAI=true;
+  editingCategory="";
   const clickedAt=new Date(),text=document.querySelector("#ai-text").value.trim(),settings={...current.settings},bookId=settings.bookId;
   const date=today(),time=`${String(clickedAt.getHours()).padStart(2,"0")}:${String(clickedAt.getMinutes()).padStart(2,"0")}`;
   event.target.querySelector("[type=submit]").disabled=true;
@@ -2387,7 +2529,7 @@ document.addEventListener("submit",async event=>{
     if(aiAttachment?.audio)input.audio=aiAttachment.audio;
     await chat.enqueue({bookId,ownerId:settings.userId,input,receipt:active?.receipt,createdAt:clickedAt.getTime(),entryDraftId:entryReturn?.draft.id},aiAttachment);
     clearTimeout(draftTimer);
-    if(draftBook===bookId){if(aiText.trim()===text)aiText="";aiAttachment=null;quotedMessages=[];legacyView=false;await db.setMeta("ai-draft:"+bookId,aiText);}
+    if(draftBook===bookId){if(aiText.trim()===text)aiText="";aiAttachment=null;quotedMessages=quotedMessages.filter(m=>!input.quoteIds?.includes(m.id));legacyView=false;await db.setMeta("ai-draft:"+bookId,aiText);}
     await refresh();toast(navigator.onLine?"Запрос отправляется":"Запрос сохранён до подключения");
     backgroundSync();
   } catch(error){if(recording)stopVoice();fail(error);}
@@ -2409,7 +2551,7 @@ window.addEventListener("finance-updated", () => refresh().catch(fail));
 window.addEventListener("finance-chat-updated",()=>{if(view==="assistant")refresh().catch(fail);});
 document.addEventListener("scroll",event=>{if(event.target.matches?.(".chat-messages")&&event.target.scrollTop<24&&chatMore)olderMessages().catch(fail);},true);
 window.addEventListener("finance-error", (event) => {
-  if ([401,403,410].includes(event.detail.status))
+  if (event.detail.show || [401,403,410].includes(event.detail.status))
     fail(event.detail);
 });
 window.addEventListener("online", () => {
@@ -2474,6 +2616,7 @@ async function start() {
     );
   await db.initialize();
   aiResults = (await db.meta("ai-results")) || [];
+  const legacyAudio=aiResults.some(x=>x.contextMode!=="explicit"&&x.audio);
   await refresh();
   requestAnimationFrame(() => {
     readyMs = performance.now();
@@ -2511,6 +2654,7 @@ async function start() {
     loadMe();
   }, 100);
   setInterval(backgroundSync, 30000);
+  if(legacyAudio)setTimeout(()=>chat.migrateLegacyAudio().then(()=>refresh()).catch(fail),1500);
   setTimeout(()=>chat.prune().catch(()=>{}),30000);
   setInterval(()=>chat.prune().catch(()=>{}),3600000);
 }

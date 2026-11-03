@@ -1,65 +1,7 @@
 import {fakeRecorder} from "./helpers/voice.js";
 import { test, expect } from "@playwright/test";
-import { initialState, derivedID } from "../../backend/web/model.js";
+import {connectedChat,send} from "./helpers/chat.js";
 test.use({serviceWorkers:"block"});
-const owner="00000000-0000-4000-8000-000000000999";
-
-async function connectedChat(page,provider=async()=>({text:"Ответ",action:"answer",entries:[]})) {
-  let state=initialState(),revision=0,seq=0,epoch=0;
-  const archive=[],inputs=[];
-  await page.route("**/api/**",async route=>{
-    const url=new URL(route.request().url()),path=url.pathname,body=route.request().headers()['content-type']?.includes('application/json')?route.request().postDataJSON():null;
-    if(path.endsWith("/assistant")){
-      inputs.push(body);
-      const user={id:body.id,taskId:body.taskId,role:"user",text:body.text,createdAt:body.sentAt,seq:++seq,audio:!!body.audio,status:"open",deleted:false};archive.push(user);
-      const output=await provider(body,inputs.length);
-      if(user.deleted)return route.fulfill({status:410,json:{error:"Задача отменена"}});
-      if(output.error)return route.fulfill({status:502,json:{error:output.error}});
-      const result={...output,messageId:await derivedID(body.id,100),completedAt:new Date().toISOString()};
-      user.transcript=result.transcript || "";user.seq=++seq;
-      archive.push({id:result.messageId,taskId:body.taskId,role:"assistant",text:result.text,result,replyTo:body.id,createdAt:result.completedAt,seq:++seq,status:"open",deleted:false});
-      return route.fulfill({json:result});
-    }
-    if(path.endsWith("/chat/delete")){
-      const clearing=body.clear&&body.epoch===epoch;if(clearing)epoch++;
-      const tasks=new Set(archive.filter(m=>clearing||body.ids?.includes(m.id)).map(m=>m.taskId));
-      for(const m of archive)if(tasks.has(m.taskId)){if(m.status!=="applied")m.status="cancelled";if(clearing||body.ids?.includes(m.id))m.deleted=true;m.seq=++seq;}
-      return route.fulfill({json:{deleted:archive.filter(m=>m.deleted).map(m=>m.id)}});
-    }
-    if(path.endsWith("/chat/import")){
-      for(const m of body.messages)if(!archive.some(x=>x.id===m.id))archive.push({...m,seq:++seq,status:"cancelled",deleted:false});
-      return route.fulfill({json:{ok:true}});
-    }
-    if(path.endsWith("/chat")){
-      let rows;
-      if(url.searchParams.has("after"))rows=archive.filter(m=>m.seq>Number(url.searchParams.get("after"))).sort((a,b)=>a.seq-b.seq);
-      else {
-        rows=archive.filter(m=>!m.deleted).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||b.id.localeCompare(a.id));
-        const before=url.searchParams.get("before");if(before){const [date,id]=before.split("|");rows=rows.filter(m=>m.createdAt<date||(m.createdAt===date&&m.id<id));}
-      }
-      const more=rows.length>50;rows=rows.slice(0,50);const last=rows.at(-1);
-      return route.fulfill({json:{messages:rows,epoch,cursor:more&&url.searchParams.has("after")?last.seq:seq,more,before:last?last.createdAt+"|"+last.id:""}});
-    }
-    if(path.includes("/chat/media/"))return route.fulfill({json:{ok:true}});
-    if(path.endsWith("/sync")||path.endsWith("/apply")){
-      const commands=body?.commands || [];
-      for(const c of commands){const key={entry:"entries",category:"categories",account:"accounts"}[c.entity];state[key]=[...state[key].filter(x=>x.id!==c.data.id),{...c.data,version:++revision}];}
-      if(path.endsWith("/apply")){const task=path.split("/").at(-2);for(const m of archive)if(m.taskId===task){m.status="applied";m.appliedIDs=commands.map(c=>c.data.id);m.seq=++seq;}}
-      return route.fulfill({json:{state,revision,results:commands.map(c=>({id:c.id,status:"ok",version:state[{entry:"entries",category:"categories",account:"accounts"}[c.entity]].find(x=>x.id===c.data.id).version}))}});
-    }
-    return route.fulfill({json:path==="/api/me"?{user:{id:owner,nickname:"Тест"},books:[],aiAvailable:true}:[]});
-  });
-  await page.goto("/");await page.waitForFunction(()=>window.__financeReady);
-  await page.evaluate(async owner=>{const db=await import('/db.js');await db.setMeta("settings",{...await db.meta("settings"),connected:true,userId:owner});},owner);
-  await page.reload();await page.waitForFunction(()=>window.__financeReady);await page.getByRole("link",{name:"Помощник",exact:true}).click();
-  return {inputs,archive,seed:rows=>{for(const row of rows)archive.push({...row,seq:++seq});}};
-}
-async function send(page,inputs,text){
-  const count=inputs.length;
-  await page.locator("#ai-text").fill(text);await page.getByRole("button",{name:"Отправить",exact:true}).click();
-  await expect.poll(()=>inputs.length).toBe(count+1);
-  await expect.poll(()=>page.evaluate(async()=>((await(await import('/db.js')).meta('ai-queue')) || []).length)).toBe(0);
-}
 
 test("independent requests use quotes and explicit unfinished context only",async({page})=>{
   const {inputs}=await connectedChat(page,async input=>input.text==="Уточни"?{text:"Какая сумма?",action:"clarify",entries:[],question:{text:"Какая сумма?",choices:[]}}:{text:"Ответ: "+input.text,action:"answer",entries:[]});
@@ -153,7 +95,63 @@ test("long history renders fifty messages and loads earlier messages on demand",
   server.seed(rows);await page.evaluate(()=>window.dispatchEvent(new Event('online')));
   await expect(page.locator('.chat-message')).toHaveCount(50);
   await expect.poll(()=>page.evaluate(async()=>{const chat=await import('/chat-db.js'),db=await import('/db.js');return (await chat.messages(await db.meta('settings'),200)).messages.length;})).toBe(125);
-  await page.locator('.chat-messages').evaluate(el=>{el.scrollTop=0;el.dispatchEvent(new Event('scroll'));});
+  await page.evaluate(()=>{for(let i=0;i<5;i++)window.dispatchEvent(new Event('finance-updated'));});
+  await page.evaluate(()=>{const el=document.querySelector('.chat-messages');el.scrollTop=0;el.dispatchEvent(new Event('scroll'));});
   await expect(page.locator('.chat-message')).toHaveCount(100);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+test('history expiry keeps queued financial commands and user deletion still cancels them',async({page})=>{
+  await connectedChat(page);
+  const result=await page.evaluate(async()=>{
+    const db=await import('/db.js'),chat=await import('/chat-db.js'),model=await import('/model.js'),s=await db.meta('settings');
+    await db.setMeta('settings',{...s,connected:false});
+    const input={id:crypto.randomUUID(),taskId:crypto.randomUUID(),text:'Расход 200',mode:'auto',contextMode:'explicit',date:model.today(),time:'10:20',sentAt:new Date().toISOString(),chatEpoch:0,accountId:model.initialState().accounts[0].id};
+    const item={input,scope:chat.scopeOf(s),bookId:s.bookId,ownerId:s.userId,createdAt:Date.now()};
+    await chat.enqueue(item);const entry={id:await model.derivedID(input.taskId,0),kind:'expense',amount:'200.00',date:input.date,time:input.time,accountId:input.accountId,categoryId:model.initialState().categories[0].id,note:'Очередь',tags:'',version:0,deleted:false};
+    await chat.complete(item,{text:'Подготовлено',action:'add',entries:[entry]});await db.saveAssistant(input.id,s.bookId,[entry]);
+    const old=new Date(Date.now()-91*86400000).toISOString();
+    await chat.accept(s,{epoch:0,cursor:2,messages:[{id:input.id,taskId:input.taskId,role:'user',text:'',createdAt:old,seq:1,deleted:true,expired:true,status:'open'},{id:await model.derivedID(input.id,100),taskId:input.taskId,role:'assistant',text:'',createdAt:old,seq:2,deleted:true,expired:true,status:'open'}]},{changes:true});
+    const backup=await db.backup();await db.restore(backup);let current=await db.load();const retained=current.state.entries.length;
+    await chat.remove(s,[],true);
+    current=await db.load();return {retained,afterDeletion:current.state.entries.length,groups:(await db.meta('ai-groups')).length};
+  });
+  expect(result).toEqual({retained:1,afterDeletion:0,groups:0});
+});
+
+test('old local voice moves out of metadata and transfers explicitly without executing tasks',async({page})=>{
+  const server=await connectedChat(page);
+  const original=await page.evaluate(async()=>{
+    const db=await import('/db.js'),chat=await import('/chat-db.js'),s=await db.meta('settings'),id=crypto.randomUUID(),taskId=crypto.randomUUID();
+    const data=new Uint8Array(64);data[0]=82;
+    await db.setMeta('ai-results',[{id,taskId,bookId:s.bookId,createdAt:Date.now(),prompt:'Прежний голос',audio:chat.bufferBase64(data.buffer),result:{text:'Прежний ответ',transcript:'Продукты двести',action:'answer',entries:[]},saved:false}]);
+    await chat.migrateLegacyAudio();
+    const row=(await db.meta('ai-results'))[0],media=await chat.media({userId:'legacy',bookId:s.bookId},id),backup=await db.backup();
+    await db.transaction(['media'],tx=>tx.objectStore('media').clear());await db.restore(backup);
+    const restored=await chat.media({userId:'legacy',bookId:s.bookId},id);
+    window.dispatchEvent(new Event('finance-updated'));
+    return {id,inline:row.audio,key:row.legacyMediaKey,bytes:media.blob.size,restored:restored.blob.size};
+  });
+  expect(original).toMatchObject({inline:undefined,bytes:64,restored:64});expect(original.key).toContain('legacy:');
+  await page.getByRole('button',{name:/Прежняя переписка/}).click();await expect(page.locator('.chat-message')).toHaveCount(2);
+  await page.getByRole('button',{name:'Прослушать голосовое сообщение',exact:true}).click();await expect(page.locator('audio')).toHaveCount(1);
+  await page.getByRole('button',{name:'Перенести в личную историю',exact:true}).click();await page.getByRole('button',{name:'Перенести',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Помощник',exact:true})).toBeVisible();await expect(page.locator('.voice-transcript')).toContainText('Продукты двести');
+  expect(server.inputs).toHaveLength(0);expect(await page.evaluate(async()=>(await(await import('/db.js')).load()).state.entries.length)).toBe(0);
+});
+
+test('an expired server attachment stops retrying without removing local playback',async({page})=>{
+  await connectedChat(page);let uploads=0;
+  await page.route('**/chat/media/*',route=>{uploads++;return route.fulfill({status:410,json:{error:'Срок хранения истёк'}});});
+  await page.evaluate(async()=>{
+    const db=await import('/db.js'),chat=await import('/chat-db.js'),m=await import('/model.js'),s=await db.meta('settings');
+    const input={id:crypto.randomUUID(),taskId:crypto.randomUUID(),text:'Голос',mode:'auto',contextMode:'explicit',sentAt:new Date().toISOString(),chatEpoch:0,date:m.today(),time:'12:00',accountId:m.initialState().accounts[0].id};
+    const item={input,scope:chat.scopeOf(s),bookId:s.bookId,ownerId:s.userId,createdAt:Date.now()};
+    await chat.enqueue(item,{audio:btoa('voice'),original:new Blob(['voice'],{type:'audio/webm'})});
+    await chat.complete(item,{text:'Ответ',action:'answer',entries:[]});window.dispatchEvent(new Event('online'));
+  });
+  await expect.poll(()=>page.evaluate(async()=>{const db=await import('/db.js'),chat=await import('/chat-db.js'),s=await db.meta('settings');return (await chat.pendingMedia(s)).length;})).toBe(0);
+  expect(uploads).toBe(1);
+  const size=await page.evaluate(async()=>{const db=await import('/db.js'),chat=await import('/chat-db.js'),s=await db.meta('settings'),rows=await chat.messages(s);return (await chat.media(s,rows.messages.find(m=>m.audio).id)).blob.size;});
+  expect(size).toBe(5);
 });

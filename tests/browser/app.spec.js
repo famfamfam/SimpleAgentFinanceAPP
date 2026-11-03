@@ -752,6 +752,7 @@ test("prepared transfers show both accounts and editable time before saving", as
   });
   await page.goto("/#assistant");
   await page.reload();
+  await page.getByRole("button", { name: /Прежняя переписка/ }).click();
   await page
     .getByRole("button", { name: "Проверить и сохранить", exact: true })
     .click();

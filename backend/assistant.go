@@ -241,7 +241,7 @@ func (a *App) assistant(w http.ResponseWriter, r *http.Request) error {
 		question := map[string]any{"type": "object", "properties": map[string]any{"text": map[string]string{"type": "string"}, "categoryIds": map[string]any{"type": "array", "maxItems": 3, "items": map[string]string{"type": "string"}}}, "required": []string{"text", "categoryIds"}}
 		tools = append(tools, toolDefinition("ask_clarification", "Уточнить сумму, дату или категорию перед сохранением", map[string]any{"entries": properties["entries"], "question": question, "transcript": properties["transcript"]}, []string{"question"}))
 		if in.ContextMode == "explicit" {
-			tools = append(tools, toolDefinition("prepare_category", "Предложить создание категории; сохраняет только пользователь. entries — зависимые операции, categoryId для новой категории оставить пустым", map[string]any{"name": map[string]string{"type": "string"}, "kind": map[string]any{"type": "string", "enum": []string{"expense", "income"}}, "entries": properties["entries"], "transcript": properties["transcript"]}, []string{"name", "kind"}))
+			tools = append(tools, toolDefinition("prepare_category", "Предложить создание категории; сохраняет только пользователь. entries — зависимые операции, categoryId для новой категории оставить пустым", map[string]any{"name": map[string]string{"type": "string"}, "kind": map[string]any{"type": "string", "enum": []string{"expense", "income"}}, "entries": properties["entries"], "receiptTotal": properties["receiptTotal"], "transcript": properties["transcript"]}, []string{"name", "kind"}))
 		}
 	}
 	accounts := []map[string]string{}
@@ -531,6 +531,7 @@ func (a *App) assistant(w http.ResponseWriter, r *http.Request) error {
 					Name    string  `json:"name"`
 					Kind    string  `json:"kind"`
 					Entries []Entry `json:"entries"`
+					Total   string  `json:"receiptTotal"`
 				}
 				if json.Unmarshal([]byte(call.Function.Arguments), &draft) != nil || !validName(draft.Name) || (draft.Kind != "expense" && draft.Kind != "income") || len(draft.Entries) > 50 {
 					return apiError{502, "Помощник вернул неверную категорию"}
@@ -539,22 +540,19 @@ func (a *App) assistant(w http.ResponseWriter, r *http.Request) error {
 				for _, c := range s.State.Categories {
 					if !c.Deleted && c.Kind == category.Kind && strings.EqualFold(strings.TrimSpace(c.Name), category.Name) {
 						category.ExistingID = c.ID
-						category.ID = c.ID
 						category.Name = c.Name
 						break
 					}
 				}
 				validationState := s.State
-				if category.ExistingID == "" {
-					validationState.Categories = append(append([]Category{}, s.State.Categories...), Category{ID: category.ID, Name: category.Name, Kind: category.Kind, Color: "#58b8a2", Icon: "dots"})
-				}
+				validationState.Categories = append(append([]Category{}, s.State.Categories...), Category{ID: category.ID, Name: category.Name, Kind: category.Kind, Color: "#58b8a2", Icon: "dots"})
 				for i, e := range draft.Entries {
 					e.ID = derivedID(taskID, i)
 					e.Version = 0
 					e.Author = u.ID
 					e.Editor = u.ID
 					e.Deleted = false
-					if e.CategoryID == "" {
+					if e.CategoryID == "" || e.CategoryID == category.ExistingID {
 						e.CategoryID = category.ID
 					}
 					if e.Time == "" {
@@ -572,8 +570,12 @@ func (a *App) assistant(w http.ResponseWriter, r *http.Request) error {
 				if category.ExistingID != "" {
 					output.Text = "Такая категория уже есть. Использовать её?"
 				}
-				if output.Receipt {
-					output.Receipt = true
+				if draft.Total != "" {
+					total, err := money(draft.Total)
+					if err != nil || total <= 0 {
+						return apiError{502, "Помощник указал неверный итог чека"}
+					}
+					output.Total = moneyString(total)
 				}
 				step = 4
 			default:

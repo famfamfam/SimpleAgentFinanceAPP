@@ -784,6 +784,19 @@ h3 {
 .composer-quote .icon-button,.pending-context .icon-button { flex-shrink:0; width:40px; height:40px; min-height:40px; }
 .legacy-link { align-self:flex-start; font-size:12px; min-height:36px; margin-top:-8px; }
 .chat-older { align-self:center; min-height:44px; }
+.chat-category { white-space:normal; margin-top:12px; min-width:0; }
+.chat-category h3 { font-size:17px; }
+.chat-category label { margin-top:10px; font-size:12px; }
+.chat-category input,.chat-category select { font-size:16px; min-height:44px; padding:9px 10px; }
+.category-proposal-preview { display:flex; align-items:center; gap:10px; margin:12px 0; overflow-wrap:anywhere; }
+.category-proposal-preview .category-icon { width:42px; height:42px; flex-shrink:0; }
+.category-style-options { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
+.category-style-choice { display:flex; flex-direction:column; align-items:center; justify-content:flex-start; gap:5px; min-width:0; padding:8px 4px; border:2px solid transparent; border-radius:12px; background:var(--soft); color:var(--ink); }
+.category-style-choice[aria-pressed="true"] { border-color:var(--green); }
+.category-style-choice .category-icon { width:40px; height:40px; }
+.category-style-choice > span:last-child { font-size:11px; overflow-wrap:anywhere; }
+.category-proposal-tools { display:flex; flex-wrap:wrap; gap:4px 8px; margin:6px 0; }
+.category-proposal-tools .text-button { min-height:44px; font-size:12px; }
 .chat-task { display:flex; flex-direction:column; gap:8px; margin-bottom:20px; }
 .chat-user, .assistant-result { padding:12px 15px; border-radius:16px; overflow-wrap:anywhere; white-space:pre-wrap; }
 .chat-user { align-self:flex-end; max-width:90%; background:#345B46; line-height:1.5; }

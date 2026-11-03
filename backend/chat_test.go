@@ -421,3 +421,74 @@ func TestChatClearUUIDIsIdempotentAndIdentityIsBound(t *testing.T) {
 		t.Fatal("changed identity accepted", res.StatusCode)
 	}
 }
+
+func TestChatExpiryKeepsPreparedFinancialGroup(t *testing.T) {
+	entry := Entry{Kind: "expense", Amount: "200.00", Date: "2026-11-02", AccountID: initialState().Accounts[0].ID, CategoryID: initialState().Categories[0].ID, Note: "Финансовый комментарий"}
+	a, address, client, user, book := chatFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		chatTool(w, "prepare_transactions", map[string]any{"entries": []Entry{entry}})
+	})
+	in := chatInput("Личный исходный запрос")
+	out := call(t, client, "POST", address+"/assistant", in, 200)
+	var entries []Entry
+	json.Unmarshal(out["entries"], &entries)
+	ctx := context.Background()
+	for _, table := range []string{"chat_messages", "assistant_requests"} {
+		if _, err := a.db.Exec(ctx, `UPDATE `+table+` SET created_at=now()-interval '91 days' WHERE user_id=$1 AND book_id=$2`, user, book); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.cleanupExpired(ctx); err != nil {
+		t.Fatal(err)
+	}
+	page := readChat(t, client, address+"/chat?after=0")
+	if len(page.Messages) != 2 || !page.Messages[0].Expired || page.Messages[0].Status != "open" {
+		t.Fatal("expiry cancelled finance", page)
+	}
+	var taskContext string
+	if err := a.db.QueryRow(ctx, `SELECT context::text FROM assistant_tasks WHERE user_id=$1 AND book_id=$2 AND id=$3`, user, book, in.TaskID).Scan(&taskContext); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(taskContext, in.Text) || strings.Contains(taskContext, entry.Note) {
+		t.Fatal("expired text retained in context", taskContext)
+	}
+	command := Command{ID: newID(), Entity: "entry", Data: jsonBytes(entries[0])}
+	call(t, client, "POST", address+"/assistant-tasks/"+in.TaskID+"/apply", map[string]any{"requestId": in.ID, "commands": []Command{command}}, 200)
+	state := call(t, client, "GET", address+"/sync", nil, 200)
+	var s State
+	json.Unmarshal(state["state"], &s)
+	if len(s.Entries) != 1 || s.Entries[0].Amount != "200.00" {
+		t.Fatal("offline finance lost", s.Entries)
+	}
+	second := chatInput("Ещё одна подготовленная операция")
+	out = call(t, client, "POST", address+"/assistant", second, 200)
+	json.Unmarshal(out["entries"], &entries)
+	if _, err := a.db.Exec(ctx, `UPDATE chat_messages SET created_at=now()-interval '91 days' WHERE user_id=$1 AND book_id=$2`, user, book); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.cleanupExpired(ctx); err != nil {
+		t.Fatal(err)
+	}
+	call(t, client, "POST", address+"/chat/delete", map[string]any{"clear": true, "id": newID()}, 200)
+	command = Command{ID: newID(), Entity: "entry", Data: jsonBytes(entries[0])}
+	call(t, client, "POST", address+"/assistant-tasks/"+second.TaskID+"/apply", map[string]any{"requestId": second.ID, "commands": []Command{command}}, 410)
+}
+
+func TestChatCategoryReceiptTotal(t *testing.T) {
+	for _, total := range []string{"250.0", "invalid"} {
+		t.Run(total, func(t *testing.T) {
+			_, address, client, _, _ := chatFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				chatTool(w, "prepare_category", map[string]any{"name": "Музыка", "kind": "expense", "receiptTotal": total, "entries": []Entry{{Kind: "expense", Amount: "250.00", Date: "2026-11-02", AccountID: initialState().Accounts[0].ID}}})
+			})
+			in := chatInput("Чек, создай категорию Музыка")
+			in.Image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+			status := 200
+			if total == "invalid" {
+				status = 502
+			}
+			out := call(t, client, "POST", address+"/assistant", in, status)
+			if status == 200 && (stringField(out, "total") != "250.00" || stringField(out, "action") != "category" || string(out["receipt"]) != "true") {
+				t.Fatal("receipt lost total or review requirement", string(jsonBytes(out)))
+			}
+		})
+	}
+}

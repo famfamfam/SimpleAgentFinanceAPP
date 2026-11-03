@@ -11,12 +11,13 @@ export async function api(path, body, method, expectedUser) {
     signal: AbortSignal.timeout(path.includes("assistant") ? 85000 : 20000),
   });
   if (!response.ok) {
-    let message = "Сервер временно недоступен";
+    let message = "Сервер временно недоступен",code="";
     try {
-      message = (await response.json()).error || message;
+      const body=await response.json();message=body.error || message;code=body.code || "";
     } catch {}
     const error = Error(message);
     error.status = response.status;
+    error.code=code;
     error.retryAfter = Math.max(0, Math.min(86400, Number(response.headers.get("Retry-After")) || 0));
     throw error;
   }
@@ -43,6 +44,10 @@ export async function sync() {
             prepared.taskId?{requestId:prepared.requestId,commands}:commands.length?{commands}:undefined,undefined,settings.userId);
         } catch(error) {
           if(prepared.taskId && error.status===410){await chat.cancelTask(settings,prepared.taskId);window.dispatchEvent(new CustomEvent("finance-error",{detail:error}));continue;}
+          if(prepared.taskId&&(error.status===400||error.code==="task_changed")){
+            await db.failAIGroup(prepared,error.message,error.code==="task_changed");error.show=true;
+            window.dispatchEvent(new Event("finance-updated"));window.dispatchEvent(new CustomEvent("finance-error",{detail:error}));continue;
+          }
           throw error;
         }
         await db.accept(snapshot, settings.bookId,prepared.taskId);
@@ -111,7 +116,7 @@ export async function syncChat() {
     for(const record of await chat.pendingMedia(settings)){
       if((await db.meta("settings")).userId!==settings.userId)break;
       const response=await fetch(endpoint+"/media/"+record.id,{method:"PUT",headers:{"Content-Type":record.blob.type,"X-Finance-User":settings.userId},body:record.blob,credentials:"same-origin",signal:AbortSignal.timeout(20000)});
-      if(!response.ok){if(response.status===410)continue;throw Error("Не удалось сохранить аудио на сервере");}
+      if(!response.ok){if(response.status===410){await chat.uploaded(settings,record.id);continue;}throw Error("Не удалось сохранить аудио на сервере");}
       await chat.uploaded(settings,record.id);
     }
     window.dispatchEvent(new Event("finance-chat-updated"));

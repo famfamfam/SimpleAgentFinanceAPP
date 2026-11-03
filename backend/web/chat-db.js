@@ -45,6 +45,22 @@ export async function mediaStats() {
   const db = await openDB(), rows = await request(db.transaction("media").objectStore("media").getAll());
   return rows.reduce((n,m) => n + (m.blob?.size || 0) + (m.wav?.size || 0),0);
 }
+let migratingLegacy=false;
+export async function migrateLegacyAudio() {
+  if(migratingLegacy)return;migratingLegacy=true;
+  try {
+    for(;;){
+      const rows=((await meta("ai-results")) || []).filter(x=>x.contextMode!=="explicit"&&typeof x.audio==="string"&&x.audio.length<=2600000&&x.audio.length%4===0&&/^[A-Za-z0-9+/]+={0,2}$/.test(x.audio)).slice(0,3);
+      if(!rows.length)break;
+      const packed=rows.map(x=>{const data=base64Buffer(x.audio),scope="legacy:"+x.bookId;return {source:x,record:{key:messageKey(scope,x.id),id:x.id,scope,ownerId:"legacy",bookId:x.bookId,legacy:true,createdAt:new Date(x.createdAt || Date.now()).toISOString(),processed:true,uploaded:false,blob:{data,size:data.byteLength,type:"audio/wav"}}};});
+      await withQuotaRetry(()=>transaction(["meta","media"],async tx=>{
+        const s=tx.objectStore("meta"),results=(await request(s.get("ai-results")))?.value || [];
+        const next=results.map(x=>{const match=packed.find(p=>p.source.id===x.id&&p.source.bookId===x.bookId&&p.source.audio===x.audio);if(!match)return x;tx.objectStore("media").put(match.record);return {...x,audio:undefined,legacyMediaKey:match.record.key};});
+        s.put({id:"ai-results",value:next});
+      }));
+    }
+  }finally{migratingLegacy=false;}
+}
 async function evictCache() {
   await transaction(["media","messages"],async tx => {
     const store = tx.objectStore("media"), rows = await request(store.getAll());
@@ -109,7 +125,7 @@ export async function complete(item, response) {
     const head=(await request(store.get(stateKey(item.scope))))?.value || {epoch:0};
     const messages=tx.objectStore("messages"), user=await request(messages.get(messageKey(item.scope,item.input.id)));
     if(!user || user.deleted || head.epoch!==item.input.chatEpoch)return results;
-    const saved={id:item.input.id,taskId:item.input.taskId,bookId:item.bookId,ownerId:item.ownerId,scope:item.scope,contextMode:"explicit",result:response,prompt:item.input.text,createdAt:item.createdAt,saved:false,entryDraftId:item.entryDraftId};
+    const saved={id:item.input.id,taskId:item.input.taskId,bookId:item.bookId,ownerId:item.ownerId,scope:item.scope,contextMode:"explicit",result:response,prompt:item.input.text,createdAt:item.createdAt,saved:false,entryDraftId:item.entryDraftId,categoryStylePending:!!response.category};
     const prior=results.find(x=>x.id===item.input.id && x.scope===item.scope);
     if(!prior)results.push(saved);
     const kept=[...results.filter(x=>x.contextMode!=="explicit"),...results.filter(x=>x.contextMode==="explicit").slice(-20)];
@@ -120,7 +136,11 @@ export async function complete(item, response) {
     const replyKey=messageKey(item.scope,replyId),existing=await request(messages.get(replyKey));
     if(!existing?.deleted)messages.put({key:replyKey,id:replyId,scope:item.scope,taskId:item.input.taskId,role:"assistant",text:response.text,result,replyTo:item.input.id,createdAt:response.completedAt || new Date().toISOString(),seq:existing?.seq || 0,status:"open"});
     const attachment=await request(tx.objectStore("media").get(user.key));
-    if(attachment)tx.objectStore("media").put({...attachment,wav:undefined,processed:true});
+    if(attachment){
+      tx.objectStore("media").put({...attachment,wav:undefined,processed:true});
+      const key="chat-upload:"+item.scope,ids=(await request(store.get(key)))?.value || [];
+      store.put({id:key,value:[...new Set([...ids,item.input.id])]});
+    }
     const contextKey="ai-context:"+item.bookId, active=(await request(store.get(contextKey)))?.value;
     if((await request(store.get("ai-active:"+item.scope)))?.value===item.input.taskId)store.put({id:contextKey,value:["clarify","review","category"].includes(response.action)?{
       taskId:item.input.taskId,requestId:item.input.id,userId:item.ownerId,updatedAt:Date.now(),previous:[],pending:true,
@@ -143,17 +163,25 @@ function cancelLocal(tx, store, scope, tasks) {
     const bookId=scope.slice(scope.indexOf(":")+1),key="ai-context:"+bookId;
     if(tasks.has((await request(store.get(key)))?.value?.taskId))store.put({id:key,value:null});
     if(tasks.has((await request(store.get("ai-active:"+scope)))?.value))store.put({id:"ai-active:"+scope,value:null});
+    const messages=await request(tx.objectStore("messages").index("scope").getAll(scope));
+    const stopped=messages.filter(m=>m.role==="user"&&tasks.has(m.taskId));
+    const noUpload=new Set();
+    for(const m of stopped){const media=tx.objectStore("media"),record=await request(media.get(m.key));if(m.deleted)noUpload.add(m.id);if(record?.wav){media.put({...record,wav:undefined,processed:true,localOnly:true});noUpload.add(m.id);}}
+    const uploadKey="chat-upload:"+scope,uploads=(await request(store.get(uploadKey)))?.value || [];
+    store.put({id:uploadKey,value:uploads.filter(id=>!noUpload.has(id))});
   });
 }
 export async function remove(settings, ids, clear=false) {
   return transaction(["meta","messages","media","outbox"],async tx=>{
     const scope=scopeOf(settings),store=tx.objectStore("meta"),head=(await request(store.get(stateKey(scope))))?.value || {epoch:0,cursor:0};
     const all=await request(tx.objectStore("messages").index("scope").getAll(scope));
-    const selected=all.filter(m=>!m.deleted&&(clear||ids.includes(m.id))),tasks=new Set(selected.filter(m=>m.status!=="applied").map(m=>m.taskId));
+    const selected=all.filter(m=>(!m.deleted||m.expired)&&(clear||ids.includes(m.id))),tasks=new Set(selected.filter(m=>m.status!=="applied").map(m=>m.taskId));
     const pending=(await request(store.get(deleteKey(scope))))?.value || {ids:[],epoch:head.epoch};
-    for(const m of selected){tx.objectStore("messages").put({...m,deleted:true,text:"",transcript:"",result:undefined,localDelete:true});tx.objectStore("media").delete(m.key);}
+    for(const m of selected){tx.objectStore("messages").put({...m,deleted:true,text:"",transcript:"",result:undefined,categoryStyle:undefined,localDelete:true});tx.objectStore("media").delete(m.key);}
     for(const m of all)if(!m.deleted&&!selected.some(x=>x.id===m.id)&&tasks.has(m.taskId))tx.objectStore("messages").put({...m,status:"cancelled",localSaved:false});
     await cancelLocal(tx,store,scope,tasks);
+    const deletedTasks=new Set(selected.map(m=>m.taskId)),results=(await request(store.get("ai-results")))?.value || [];
+    store.put({id:"ai-results",value:results.filter(x=>x.scope!==scope||!deletedTasks.has(x.taskId))});
     store.put({id:deleteKey(scope),value:clear?{clear:true,clearIDs:[...(pending.clearIDs || []),crypto.randomUUID()],ids:[],epoch:pending.clear?pending.epoch:head.epoch}:{...pending,ids:[...new Set([...pending.ids,...ids])]}});
     if(clear)store.put({id:stateKey(scope),value:{epoch:head.epoch+1,cursor:0}});
     const key="ai-context:"+settings.bookId,context=(await request(store.get(key)))?.value;
@@ -183,22 +211,25 @@ export async function accept(settings, page, {older=false,changes=false}={}) {
   return withQuotaRetry(()=>transaction(["meta","messages","media","outbox"],async tx=>{
     const scope=scopeOf(settings),store=tx.objectStore("meta"),head=(await request(store.get(stateKey(scope))))?.value || {epoch:0,cursor:0};
     if(page.epoch<head.epoch)return false;
-    const messages=tx.objectStore("messages"),tasks=new Set();
+    const messages=tx.objectStore("messages"),tasks=new Set(),forgotten=new Set(),queue=(await request(store.get("ai-queue")))?.value || [];
     if(page.epoch>head.epoch){
       const all=await request(messages.index("scope").getAll(scope));
-      for(const m of all)if((m.epoch || 0)<page.epoch){messages.put({...m,deleted:true,text:"",transcript:"",result:undefined});tx.objectStore("media").delete(m.key);tasks.add(m.taskId);}
+      for(const m of all)if((m.epoch || 0)<page.epoch){messages.put({...m,deleted:true,text:"",transcript:"",result:undefined,categoryStyle:undefined});tx.objectStore("media").delete(m.key);if(m.status!=="applied")tasks.add(m.taskId);forgotten.add(m.taskId);}
     }
     const previous=await Promise.all(page.messages.map(m=>request(messages.get(messageKey(scope,m.id)))));
     for(const [index,m] of page.messages.entries()){
       const key=messageKey(scope,m.id),prior=previous[index];
       if(prior?.localDelete || (prior?.seq>m.seq && page.epoch===head.epoch))continue;
-      const value={...m,key,scope,epoch:page.epoch,cachedAudio:!!prior?.cachedAudio};
+      if(m.expired&&prior&&queue.some(q=>q.scope===scope&&q.input.id===m.id))continue;
+      const value={...m,key,scope,epoch:page.epoch,cachedAudio:!!prior?.cachedAudio,...(!m.deleted&&prior?.categoryStyle?{categoryStyle:prior.categoryStyle}:{})};
       messages.put(value);
       if(m.deleted)tx.objectStore("media").delete(key);
       else if(m.media?.available===false){const record=await request(tx.objectStore("media").get(key));if(record?.processed&&!record.wav){tx.objectStore("media").delete(key);messages.put({...value,cachedAudio:false});}}
-      if((m.deleted&&m.status!=="applied")||m.status==="cancelled")tasks.add(m.taskId);
+      if(m.status==="cancelled")tasks.add(m.taskId);
+      if(m.deleted)forgotten.add(m.taskId);
     }
     await cancelLocal(tx,store,scope,tasks);
+    if(forgotten.size){const results=(await request(store.get("ai-results")))?.value || [];store.put({id:"ai-results",value:results.filter(x=>x.scope!==scope||!forgotten.has(x.taskId))});}
     const next={...head,epoch:page.epoch,initialized:true,cursor:older?head.cursor:Math.max(head.cursor,page.cursor)};
     if(!changes){next.before=page.before;next.more=page.more;}
     store.put({id:stateKey(scope),value:next});
@@ -209,7 +240,7 @@ export async function detach(settings) {
   return transaction(["meta"],tx=>{const s=tx.objectStore("meta");s.put({id:"ai-context:"+settings.bookId,value:null});s.put({id:"ai-active:"+scopeOf(settings),value:null});});
 }
 export async function cancelTask(settings,taskId) {
-  return transaction(["meta","messages","outbox"],async tx=>{
+  return transaction(["meta","messages","outbox","media"],async tx=>{
     const scope=scopeOf(settings),store=tx.objectStore("meta");
     await cancelLocal(tx,store,scope,new Set([taskId]));
     for(const m of await request(tx.objectStore("messages").index("scope").getAll(scope)))if(m.taskId===taskId&&!m.deleted)tx.objectStore("messages").put({...m,status:"cancelled"});
@@ -217,7 +248,8 @@ export async function cancelTask(settings,taskId) {
   });
 }
 export async function pendingMedia(settings) {
-  const db=await openDB(),rows=await request(db.transaction("media").objectStore("media").index("scope").getAll(scopeOf(settings)));
+  const db=await openDB(),scope=scopeOf(settings),ids=await meta("chat-upload:"+scope) || [],store=db.transaction("media").objectStore("media");
+  const rows=(await Promise.all(ids.map(id=>request(store.get(messageKey(scope,id)))))).filter(Boolean);
   return rows.filter(m=>m.processed&&!m.uploaded&&m.blob&&Date.now()-Date.parse(m.createdAt)<30*day).map(m=>({...m,blob:audioBlob(m.blob)}));
 }
 export async function cacheMedia(settings,id,blob,uploaded=true) {
@@ -232,14 +264,18 @@ export async function cacheMedia(settings,id,blob,uploaded=true) {
   }));
 }
 export async function uploaded(settings,id) {
-  return transaction(["media"],async tx=>{const s=tx.objectStore("media"),key=messageKey(scopeOf(settings),id),m=await request(s.get(key));if(m)s.put({...m,uploaded:true});});
+  return transaction(["media","meta"],async tx=>{
+    const scope=scopeOf(settings),s=tx.objectStore("media"),key=messageKey(scope,id),m=await request(s.get(key));if(m)s.put({...m,uploaded:true});
+    const meta=tx.objectStore("meta"),uploadKey="chat-upload:"+scope,ids=(await request(meta.get(uploadKey)))?.value || [];meta.put({id:uploadKey,value:ids.filter(x=>x!==id)});
+  });
 }
 export async function prune() {
-  return transaction(["messages","media"],async tx=>{
+  return transaction(["messages","media","meta"],async tx=>{
+    const meta=tx.objectStore("meta"),queue=(await request(meta.get("ai-queue")))?.value || [],pending=new Set(queue.map(q=>q.scope+":"+q.input.id));
     const media=tx.objectStore("media"),rows=await request(media.getAll()),used=new Map();
     rows.sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||b.key.localeCompare(a.key));
     for(const m of rows){
-      if(!m.processed||m.wav)continue;
+      if(m.legacy||!m.processed||m.wav)continue;
       const size=m.blob?.size || 0,bytes=(used.get(m.ownerId)||0)+size;used.set(m.ownerId,bytes);
       if(Date.now()-Date.parse(m.createdAt)>30*day||bytes>audioLimit){
         media.delete(m.key);
@@ -248,6 +284,8 @@ export async function prune() {
       }
     }
     const store=tx.objectStore("messages"),messages=await request(store.getAll());
-    for(const m of messages)if(!m.deleted&&m.seq>0&&Date.now()-Date.parse(m.createdAt)>90*day){store.put({...m,deleted:true,text:"",transcript:"",result:undefined});media.delete(m.key);}
+    for(const m of messages)if(!m.deleted&&m.seq>0&&!pending.has(m.key)&&Date.now()-Date.parse(m.createdAt)>90*day){store.put({...m,deleted:true,expired:true,text:"",transcript:"",result:undefined,categoryStyle:undefined});media.delete(m.key);}
+    const results=(await request(meta.get("ai-results")))?.value || [];
+    meta.put({id:"ai-results",value:results.filter(x=>x.contextMode!=="explicit"||!x.createdAt||Date.now()-x.createdAt<=90*day)});
   },"relaxed");
 }
