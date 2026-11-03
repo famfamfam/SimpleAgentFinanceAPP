@@ -93,7 +93,7 @@ func run(ctx context.Context) error {
 	if err = cache.Ping(ctx).Err(); err != nil {
 		return err
 	}
-	a := &App{db: pool, redis: cache, secret: secret, registrationPassword: registrationPassword, origin: strings.TrimRight(os.Getenv("PUBLIC_URL"), "/"), secure: os.Getenv("SECURE_COOKIES") == "true", openrouter: os.Getenv("OPENROUTER_API_KEY"), model: env("OPENROUTER_MODEL", "google/gemini-3.1-flash-lite"), client: &http.Client{Timeout: 75 * time.Second}}
+	a := &App{db: pool, redis: cache, secret: secret, registrationPassword: registrationPassword, origin: strings.TrimRight(os.Getenv("PUBLIC_URL"), "/"), secure: os.Getenv("SECURE_COOKIES") == "true", openrouter: os.Getenv("OPENROUTER_API_KEY"), model: env("OPENROUTER_MODEL", "qwen/qwen3.8-omni-flash"), client: &http.Client{Timeout: 75 * time.Second}}
 	defer a.client.CloseIdleConnections()
 	workerCtx, stopWorker := context.WithCancel(ctx)
 	workerDone := make(chan struct{})

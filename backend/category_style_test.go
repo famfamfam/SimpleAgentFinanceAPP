@@ -11,19 +11,22 @@ import (
 	"testing"
 )
 
-func TestModelPayloadUsesGeminiCompatibleRouting(t *testing.T) {
-	a := &App{model: "google/gemini-3.1-flash-lite"}
+func TestModelPayloadUsesQwenRouting(t *testing.T) {
+	a := &App{model: "qwen/qwen3.8-omni-flash"}
 	payload := a.modelPayload(nil, nil, 512)
 	provider := payload["provider"].(map[string]any)
 	if payload["model"] != a.model || provider["sort"] != "price" || provider["data_collection"] != "deny" || provider["require_parameters"] != true {
 		t.Fatal("model routing lost required safeguards", payload)
 	}
 	if _, filtered := provider["quantizations"]; filtered {
-		t.Fatal("a quantization filter excludes Gemini providers")
+		t.Fatal("a quantization filter excludes the selected provider")
+	}
+	if payload["reasoning"].(map[string]string)["effort"] != "medium" {
+		t.Fatal("requested reasoning level was not applied")
 	}
 	price := provider["max_price"].(map[string]float64)
-	if price["prompt"] < 0.25 || price["completion"] < 1.50 || price["prompt"] > 0.30 || price["completion"] > 1.70 {
-		t.Fatal("price cap excludes standard Gemini or admits priority pricing", price)
+	if price["prompt"] < 0.15 || price["completion"] < 0.47 || price["prompt"] > 0.30 || price["completion"] > 1.70 {
+		t.Fatal("invalid price cap for the selected model", price)
 	}
 }
 
@@ -38,6 +41,9 @@ func TestCategoryStyleValidatesCachesAndSharesBudget(t *testing.T) {
 		calls.Add(1)
 		var payload map[string]any
 		json.NewDecoder(r.Body).Decode(&payload)
+		if payload["tool_choice"] != "auto" {
+			t.Error("Qwen supports automatic tool selection only")
+		}
 		if bytes.Contains(jsonBytes(payload["tools"]), []byte(`"enum"`)) {
 			t.Error("large catalog enums break Gemini's tool schema; validate returned IDs in the backend")
 		}
