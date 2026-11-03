@@ -39,6 +39,9 @@ jobs:
           cache: npm
       - run: go vet ./...
       - run: go test -race ./...
+      - name: Windows deployment script
+        shell: pwsh
+        run: ./tests/deploy.ps1
       - name: Backup and deployment scripts
         run: |
           tar -cf - scripts/backup.sh scripts/update.sh scripts/publish-hestia-backup.sh scripts/cleanup.sh deploy/RESTORE.md tests/backup.sh |
