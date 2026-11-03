@@ -10,6 +10,22 @@ import (
 	"testing"
 )
 
+func TestModelPayloadUsesGeminiCompatibleRouting(t *testing.T) {
+	a := &App{model: "google/gemini-3.1-flash-lite"}
+	payload := a.modelPayload(nil, nil, 512)
+	provider := payload["provider"].(map[string]any)
+	if payload["model"] != a.model || provider["sort"] != "price" || provider["data_collection"] != "deny" || provider["require_parameters"] != true {
+		t.Fatal("model routing lost required safeguards", payload)
+	}
+	if _, filtered := provider["quantizations"]; filtered {
+		t.Fatal("a quantization filter excludes Gemini providers")
+	}
+	price := provider["max_price"].(map[string]float64)
+	if price["prompt"] < 0.25 || price["completion"] < 1.50 || price["prompt"] > 0.30 || price["completion"] > 1.70 {
+		t.Fatal("price cap excludes standard Gemini or admits priority pricing", price)
+	}
+}
+
 func TestCategoryStyleValidatesCachesAndSharesBudget(t *testing.T) {
 	a := integrationApp(t)
 	a.openrouter = "mock"

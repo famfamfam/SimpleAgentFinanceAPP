@@ -60,7 +60,7 @@ services:
       SECURE_COOKIES: ${SECURE_COOKIES:-false}
       TRUST_PROXY: ${TRUST_PROXY:-false}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
-      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-xiaomi/mimo-v2.6-flash}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-google/gemini-3.1-flash-lite}
       AI_DAILY_BUDGET_USD: ${AI_DAILY_BUDGET_USD:-1.00}
     ports:
       - 127.0.0.1:${API_PORT:-18080}:8080

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -490,5 +491,33 @@ func TestChatCategoryReceiptTotal(t *testing.T) {
 				t.Fatal("receipt lost total or review requirement", string(jsonBytes(out)))
 			}
 		})
+	}
+}
+
+func TestChatToolRoundTripPreservesProviderSignatures(t *testing.T) {
+	var calls atomic.Int32
+	details := json.RawMessage(`[{"type":"reasoning.encrypted","data":"opaque-state","format":"google-gemini-v1","index":0}]`)
+	extra := json.RawMessage(`{"google":{"thought_signature":"opaque-signature"}}`)
+	a, address, client, _, _ := chatFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			respond(w, map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": "", "reasoning_details": details, "tool_calls": []any{map[string]any{"id": "summary", "type": "function", "extra_content": extra, "function": map[string]string{"name": "get_summary", "arguments": "{}"}}}}}}, "usage": map[string]any{"cost": 0.0001}})
+			return
+		}
+		var payload struct {
+			Messages []map[string]json.RawMessage `json:"messages"`
+		}
+		json.NewDecoder(r.Body).Decode(&payload)
+		previous := payload.Messages[len(payload.Messages)-2]
+		var tools []map[string]json.RawMessage
+		json.Unmarshal(previous["tool_calls"], &tools)
+		if string(previous["reasoning_details"]) != string(details) || len(tools) != 1 || string(tools[0]["extra_content"]) != string(extra) {
+			t.Error("tool continuation lost provider signatures")
+		}
+		chatAnswer(w, "Расходов нет")
+	})
+	a.model = "google/gemini-3.1-flash-lite"
+	out := call(t, client, "POST", address+"/assistant", chatInput("Сколько потратил?"), 200)
+	if calls.Load() != 2 || strings.Contains(string(jsonBytes(out)), "opaque-") {
+		t.Fatal("wrong tool result or exposed provider state")
 	}
 }

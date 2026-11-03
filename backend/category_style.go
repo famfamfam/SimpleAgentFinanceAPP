@@ -40,7 +40,7 @@ var styleIconPattern = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,29}$`)
 var styleColorPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
 func (a *App) modelPayload(messages []map[string]any, tools []any, maxTokens int) map[string]any {
-	return map[string]any{"model": a.model, "messages": messages, "tools": tools, "max_tokens": maxTokens, "usage": map[string]bool{"include": true}, "reasoning": map[string]bool{"enabled": false}, "temperature": 0.2, "provider": map[string]any{"sort": "price", "quantizations": []string{"fp8"}, "require_parameters": true, "allow_fallbacks": true, "data_collection": "deny", "max_price": map[string]float64{"prompt": 0.20, "completion": 0.40}}}
+	return map[string]any{"model": a.model, "messages": messages, "tools": tools, "max_tokens": maxTokens, "usage": map[string]bool{"include": true}, "reasoning": map[string]bool{"enabled": false}, "temperature": 0.2, "provider": map[string]any{"sort": "price", "require_parameters": true, "allow_fallbacks": true, "data_collection": "deny", "max_price": map[string]float64{"prompt": 0.30, "completion": 1.70}}}
 }
 func (in CategoryStyleInput) validate() error {
 	if !uuidPattern.MatchString(in.ID) || !validName(in.Name) || (in.Kind != "expense" && in.Kind != "income") || len(in.Icons) < 3 || len(in.Icons) > 200 || len(in.Colors) < 3 || len(in.Colors) > 256 || len(in.Categories) > 500 || len(in.Exclude) > 6 {
