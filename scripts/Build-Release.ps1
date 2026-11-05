@@ -33,7 +33,9 @@ try {
     }
     [IO.File]::WriteAllText((Join-Path $taskWork 'SHA256SUMS'), (($taskSums -join "`n") + "`n"), $taskUtf8)
     $taskArchive = Join-Path $taskWork 'finance-release.tar.gz'
-    tar -czf $taskArchive -C $taskWork @taskFiles SHA256SUMS
+    Push-Location $taskWork
+    try { tar -czf 'finance-release.tar.gz' @taskFiles SHA256SUMS }
+    finally { Pop-Location }
     if ($LASTEXITCODE -ne 0) { throw 'Release archive failed' }
     if ([IO.Path]::IsPathRooted($OutputPath)) { $taskOutput = [IO.Path]::GetFullPath($OutputPath) }
     else { $taskOutput = [IO.Path]::GetFullPath((Join-Path $taskRoot $OutputPath)) }
