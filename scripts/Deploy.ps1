@@ -30,7 +30,7 @@ test -n "`$(docker compose ps -q api)"
 test ! -L tmp
 mkdir -p tmp
 "@
-    ($preflight -replace "`r", '') | & ssh $Server 'sh -s'
+    (($preflight -replace "`r", '') + "`n#") | & ssh $Server 'sh -s'
     if ($LASTEXITCODE -ne 0) { throw 'Server preflight failed; nothing was uploaded' }
 
     & go vet ./...
@@ -57,7 +57,7 @@ docker compose exec -T api /finance healthcheck
 rm -f -- $remoteDir/release.tar.gz $remoteDir/image.tar $remoteDir/project.bundle $remoteDir/revision $remoteDir/image $remoteDir/install.sh $remoteDir/SHA256SUMS
 rmdir $remoteDir
 "@
-    ($install -replace "`r", '') | & ssh $Server 'sh -s'
+    (($install -replace "`r", '') + "`n#") | & ssh $Server 'sh -s'
     if ($LASTEXITCODE -ne 0) { throw "Installation or verification failed; inspect server output. Staging: /opt/finance/$remoteDir" }
 
     Write-Host "Deployment to $Server completed."
