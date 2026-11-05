@@ -4,6 +4,45 @@ export { bufferBase64 };
 
 export const scopeOf = settings => `${settings.userId || "local"}:${settings.bookId}`;
 export const messageKey = (scope, id) => `${scope}:${id}`;
+const draftKey = (settings, kind) => `${kind}-draft:${settings.bookId}`;
+const privateDraftKey = (settings, kind) => `draft:${scopeOf(settings)}:${kind}`;
+const draftOwner = settings => settings.userId || "local";
+async function assertDraftScope(store, settings) {
+  const latest = (await request(store.get("settings")))?.value;
+  if (!latest || latest.bookId !== settings.bookId || latest.userId !== settings.userId) throw Error("Книга или пользователь изменились. Обновите экран");
+}
+// Keep canonical values readable by rollback clients; ownership lives on the meta row.
+export async function preserveDrafts(store, settings) {
+  if (!settings?.bookId) return;
+  for (const kind of ["ai", "entry"]) {
+    const row = await request(store.get(draftKey(settings, kind)));
+    if (!row) continue;
+    const ownerId = row.ownerId || draftOwner(settings);
+    store.put({...row, ownerId});
+    store.put({id:privateDraftKey({...settings, userId:ownerId}, kind), value:row.value});
+  }
+}
+export async function draftValue(store, settings, kind = "ai") {
+  await assertDraftScope(store, settings);
+  const row = await request(store.get(draftKey(settings, kind)));
+  if (row && (!row.ownerId || row.ownerId === draftOwner(settings))) {
+    if (!row.ownerId) store.put({...row, ownerId:draftOwner(settings)});
+    return row.value;
+  }
+  return (await request(store.get(privateDraftKey(settings, kind))))?.value;
+}
+export async function putDraft(store, settings, kind, value) {
+  await assertDraftScope(store, settings);
+  const row = await request(store.get(draftKey(settings, kind)));
+  if (row) store.put({id:privateDraftKey({...settings, userId:row.ownerId || draftOwner(settings)}, kind), value:row.value});
+  store.put({id:draftKey(settings, kind), ownerId:draftOwner(settings), value});
+}
+export async function readDraft(settings, kind = "ai") {
+  return transaction(["meta"], tx => draftValue(tx.objectStore("meta"), settings, kind));
+}
+export async function writeDraft(settings, value, kind = "ai") {
+  return transaction(["meta"], tx => putDraft(tx.objectStore("meta"), settings, kind, value));
+}
 // ArrayBuffer also works in WebKit builds that cannot persist structured-cloned Blobs.
 export const packedAudio = async blob => ({data:await blob.arrayBuffer(),type:blob.type,size:blob.size});
 const audioBlob = value => value instanceof Blob?value:new Blob([value.data],{type:value.type});
@@ -105,7 +144,7 @@ export async function enqueue(item, attachment) {
     const input={...item.input};delete input.audio;
     queue.push({...item,input,scope,hasAudio});
     store.put({id:"ai-queue",value:queue});
-    store.put({id:"ai-draft:"+item.bookId,value:""});
+    await putDraft(store, settings, "ai", "");
     store.put({id:"ai-active:"+scope,value:input.taskId});
     tx.objectStore("messages").put({key,id,scope,taskId:input.taskId,role:"user",text:input.text || (input.image?"Фото чека":""),createdAt:input.sentAt,epoch:input.chatEpoch,seq:0,status:"queued",audio:hasAudio,cachedAudio:hasAudio});
   }));
@@ -150,7 +189,7 @@ export async function complete(item, response) {
   }));
 }
 function cancelLocal(tx, store, scope, tasks) {
-  if(!tasks.size)return Promise.resolve();
+  if(!tasks.size)return Promise.resolve(false);
   // Group commands haven't reached the server yet. Applied records live in the base snapshot.
   return Promise.all([request(tx.objectStore("outbox").getAll()),request(store.get("ai-queue")),request(store.get("ai-results"))]).then(async ([commands,q,r])=>{
     const removed=new Set(commands.filter(c=>c.scope===scope&&tasks.has(c.taskId)).map(c=>c.id));
@@ -169,24 +208,27 @@ function cancelLocal(tx, store, scope, tasks) {
     for(const m of stopped){const media=tx.objectStore("media"),record=await request(media.get(m.key));if(m.deleted)noUpload.add(m.id);if(record?.wav){media.put({...record,wav:undefined,processed:true,localOnly:true});noUpload.add(m.id);}}
     const uploadKey="chat-upload:"+scope,uploads=(await request(store.get(uploadKey)))?.value || [];
     store.put({id:uploadKey,value:uploads.filter(id=>!noUpload.has(id))});
+    return removed.size > 0;
   });
 }
 export async function remove(settings, ids, clear=false) {
-  return transaction(["meta","messages","media","outbox"],async tx=>{
+  const financialChanged = await transaction(["meta","messages","media","outbox"],async tx=>{
     const scope=scopeOf(settings),store=tx.objectStore("meta"),head=(await request(store.get(stateKey(scope))))?.value || {epoch:0,cursor:0};
     const all=await request(tx.objectStore("messages").index("scope").getAll(scope));
     const selected=all.filter(m=>(!m.deleted||m.expired)&&(clear||ids.includes(m.id))),tasks=new Set(selected.filter(m=>m.status!=="applied").map(m=>m.taskId));
     const pending=(await request(store.get(deleteKey(scope))))?.value || {ids:[],epoch:head.epoch};
     for(const m of selected){tx.objectStore("messages").put({...m,deleted:true,text:"",transcript:"",result:undefined,categoryStyle:undefined,localDelete:true});tx.objectStore("media").delete(m.key);}
     for(const m of all)if(!m.deleted&&!selected.some(x=>x.id===m.id)&&tasks.has(m.taskId))tx.objectStore("messages").put({...m,status:"cancelled",localSaved:false});
-    await cancelLocal(tx,store,scope,tasks);
+    const financialChanged = await cancelLocal(tx,store,scope,tasks);
     const deletedTasks=new Set(selected.map(m=>m.taskId)),results=(await request(store.get("ai-results")))?.value || [];
     store.put({id:"ai-results",value:results.filter(x=>x.scope!==scope||!deletedTasks.has(x.taskId))});
     store.put({id:deleteKey(scope),value:clear?{clear:true,clearIDs:[...(pending.clearIDs || []),crypto.randomUUID()],ids:[],epoch:pending.clear?pending.epoch:head.epoch}:{...pending,ids:[...new Set([...pending.ids,...ids])]}});
     if(clear)store.put({id:stateKey(scope),value:{epoch:head.epoch+1,cursor:0}});
     const key="ai-context:"+settings.bookId,context=(await request(store.get(key)))?.value;
     if(clear||tasks.has(context?.taskId))store.put({id:key,value:null});
+    return financialChanged;
   });
+  if (financialChanged) window.dispatchEvent(new Event('finance-updated'));
 }
 export async function pendingDeletion(settings) { return meta(deleteKey(scopeOf(settings))); }
 export async function acceptDeletion(settings, deletion,serverEpoch) {
@@ -208,9 +250,9 @@ export async function acceptDeletion(settings, deletion,serverEpoch) {
 }
 export async function accept(settings, page, {older=false,changes=false}={}) {
   if(!Array.isArray(page.messages)||!Number.isSafeInteger(page.epoch)||!Number.isSafeInteger(page.cursor))throw Error("Неверная страница переписки");
-  return withQuotaRetry(()=>transaction(["meta","messages","media","outbox"],async tx=>{
+  const result = await withQuotaRetry(()=>transaction(["meta","messages","media","outbox"],async tx=>{
     const scope=scopeOf(settings),store=tx.objectStore("meta"),head=(await request(store.get(stateKey(scope))))?.value || {epoch:0,cursor:0};
-    if(page.epoch<head.epoch)return false;
+    if(page.epoch<head.epoch)return {accepted:false, financialChanged:false};
     const messages=tx.objectStore("messages"),tasks=new Set(),forgotten=new Set(),queue=(await request(store.get("ai-queue")))?.value || [];
     if(page.epoch>head.epoch){
       const all=await request(messages.index("scope").getAll(scope));
@@ -228,24 +270,28 @@ export async function accept(settings, page, {older=false,changes=false}={}) {
       if(m.status==="cancelled")tasks.add(m.taskId);
       if(m.deleted)forgotten.add(m.taskId);
     }
-    await cancelLocal(tx,store,scope,tasks);
+    const financialChanged = await cancelLocal(tx,store,scope,tasks);
     if(forgotten.size){const results=(await request(store.get("ai-results")))?.value || [];store.put({id:"ai-results",value:results.filter(x=>x.scope!==scope||!forgotten.has(x.taskId))});}
     const next={...head,epoch:page.epoch,initialized:true,cursor:older?head.cursor:Math.max(head.cursor,page.cursor)};
     if(!changes){next.before=page.before;next.more=page.more;}
     store.put({id:stateKey(scope),value:next});
-    return true;
+    return {accepted:true, financialChanged};
   }));
+  if (result.financialChanged) window.dispatchEvent(new Event('finance-updated'));
+  return result.accepted;
 }
 export async function detach(settings) {
   return transaction(["meta"],tx=>{const s=tx.objectStore("meta");s.put({id:"ai-context:"+settings.bookId,value:null});s.put({id:"ai-active:"+scopeOf(settings),value:null});});
 }
 export async function cancelTask(settings,taskId) {
-  return transaction(["meta","messages","outbox","media"],async tx=>{
+  const financialChanged = await transaction(["meta","messages","outbox","media"],async tx=>{
     const scope=scopeOf(settings),store=tx.objectStore("meta");
-    await cancelLocal(tx,store,scope,new Set([taskId]));
+    const financialChanged = await cancelLocal(tx,store,scope,new Set([taskId]));
     for(const m of await request(tx.objectStore("messages").index("scope").getAll(scope)))if(m.taskId===taskId&&!m.deleted)tx.objectStore("messages").put({...m,status:"cancelled"});
     const key="ai-context:"+settings.bookId;if((await request(store.get(key)))?.value?.taskId===taskId)store.put({id:key,value:null});
+    return financialChanged;
   });
+  if (financialChanged) window.dispatchEvent(new Event('finance-updated'));
 }
 export async function pendingMedia(settings) {
   const db=await openDB(),scope=scopeOf(settings),ids=await meta("chat-upload:"+scope) || [],store=db.transaction("media").objectStore("media");

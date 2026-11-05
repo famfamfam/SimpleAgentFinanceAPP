@@ -6,19 +6,24 @@ import (
 	"io/fs"
 )
 
-// A changed embedded asset changes sw.js, even if a release version was not bumped.
-var assetVersion = func() string {
+// Include the selected UI even when only the deployment setting changes.
+func assetDigest(mode string) string {
 	hash := sha256.New()
-	fs.WalkDir(assets, "web", func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !entry.IsDir() {
-			content, _ := assets.ReadFile(path)
-			hash.Write([]byte(path + "\x00"))
-			hash.Write(content)
-		}
-		return nil
-	})
+	hash.Write([]byte(mode + "\x00"))
+	for _, root := range []string{"web", "react-web/dist"} {
+		fs.WalkDir(assets, root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if !entry.IsDir() {
+				content, _ := assets.ReadFile(path)
+				hash.Write([]byte(path + "\x00"))
+				hash.Write(content)
+			}
+			return nil
+		})
+	}
 	return fmt.Sprintf("%x", hash.Sum(nil))[:16]
-}()
+}
+
+var assetVersion = assetDigest(webMode)

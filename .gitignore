@@ -25,6 +25,7 @@ key.properties
 /mobile/android/local.properties
 
 # Build output
+/backend/react-web/dist/
 /bin/
 /coverage/
 *.test

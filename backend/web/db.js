@@ -1,4 +1,5 @@
 import { initialState, cents, validateEntry, assistantContext, bufferBase64, base64Buffer } from "./model.js";
+import { draftValue, putDraft, preserveDrafts } from "./chat-db.js";
 const name =
   location.pathname === "/benchmark.html"
     ? "finance-benchmark-v1"
@@ -62,14 +63,29 @@ export async function transaction(stores, fn, durability = "strict") {
   }
 }
 export async function meta(id) {
+  const draft = /^(ai|entry)-draft:(.+)$/.exec(id);
+  if (draft) return transaction(["meta"], async tx => {
+    const store = tx.objectStore("meta"), settings = (await request(store.get("settings")))?.value;
+    if (settings?.bookId !== draft[2]) throw Error("Книга или пользователь изменились. Обновите экран");
+    return draftValue(store, settings, draft[1]);
+  });
   const db = await openDB();
   return (await request(db.transaction("meta").objectStore("meta").get(id)))
     ?.value;
 }
 export async function setMeta(id, value) {
-  return transaction(["meta"], (tx) =>
-    tx.objectStore("meta").put({ id, value }),
-  );
+  return transaction(["meta"], async tx => {
+    const store = tx.objectStore("meta"), draft = /^(ai|entry)-draft:(.+)$/.exec(id);
+    if (id === "settings" || draft) {
+      const settings = (await request(store.get("settings")))?.value;
+      if (draft) {
+        if (settings?.bookId !== draft[2]) throw Error("Книга или пользователь изменились. Обновите экран");
+        return putDraft(store, settings, draft[1], value);
+      }
+      if (settings?.bookId !== value.bookId || settings?.userId !== value.userId) await preserveDrafts(store, settings);
+    }
+    store.put({ id, value });
+  });
 }
 export async function connectionError(bookId, userId, status) {
   return transaction(["meta"], async tx => {
@@ -99,7 +115,7 @@ export async function enqueueAI(item) {
       throw Error("В очереди уже пять запросов. Дождитесь ответа или уберите лишние");
     queue.push(item);
     store.put({ id: "ai-queue", value: queue });
-    store.put({ id: "ai-draft:" + item.bookId, value: "" });
+    await putDraft(store, settings, "ai", "");
     if (item.input.mode === "auto") store.put({ id: "ai-context:" + item.bookId, value: {
       taskId: item.input.taskId, date: item.input.date, time: item.input.time, accountId: item.input.accountId,
       previous: item.input.previous || [], updatedAt: Date.now(), receipt: !!item.input.image,
@@ -233,13 +249,18 @@ export async function save(entity, data, expectedBook) {
 export async function saveAssistant(id, bookId, entries, categories = []) {
   return saveMany([...categories.map(data => ({entity:"category",data})),...entries.map(data => ({ entity:"entry", data }))], bookId, undefined, id);
 }
+function assertScope(settings, expected) {
+  if (!expected) return;
+  const bookId = typeof expected === "string" ? expected : expected.bookId;
+  if (settings?.bookId !== bookId || (typeof expected === "object" && settings?.userId !== expected.userId))
+    throw Error("Книга или пользователь изменились. Откройте окно заново");
+}
 export async function saveMany(items, expectedBook, imported, assistantID) {
+  const expected = expectedBook;
+  if (typeof expectedBook === "object") expectedBook = expectedBook?.bookId;
   return transaction(["meta", "base", "outbox", "messages"], async (tx) => {
     const settings = await request(tx.objectStore("meta").get("settings"));
-    if (expectedBook && settings.value.bookId !== expectedBook)
-      throw Error(
-        "Книга переключена в другой вкладке. Обновите экран перед сохранением",
-      );
+    assertScope(settings.value, expected);
     const outbox = tx.objectStore("outbox"),
       all = await request(outbox.getAll()),
       snapshot = await request(tx.objectStore("base").get("snapshot"));
@@ -267,6 +288,8 @@ export async function saveMany(items, expectedBook, imported, assistantID) {
       }
     }
     if (imported) {
+      if (Object.hasOwn(imported, "expectedUser") && (settings.value.userId ?? null) !== imported.expectedUser)
+        throw Error("Книга или пользователь изменились. Откройте файл заново.");
       const previous = await request(
         tx
           .objectStore("meta")
@@ -463,8 +486,7 @@ export async function accept(snapshot, expectedBook, appliedTask) {
 export async function resolveConflict(entity, id, keepLocal, expectedBook) {
   return transaction(["meta", "base", "outbox"], async (tx) => {
     const settings = await request(tx.objectStore("meta").get("settings"));
-    if (expectedBook && settings.value.bookId !== expectedBook)
-      throw Error("Книга переключена. Обновите экран");
+    assertScope(settings.value, expectedBook);
     const store = tx.objectStore("outbox");
     const all = await request(store.getAll());
     const relevant = all
@@ -492,8 +514,8 @@ export async function switchBook(settings, snapshot, expectedBook) {
     const oldBase = await request(tx.objectStore("base").getAll());
     const oldQueue = await request(tx.objectStore("outbox").getAll());
     const previous = await request(tx.objectStore("meta").get("settings"));
-    if (expectedBook && previous?.value.bookId !== expectedBook)
-      throw Error("Книга переключена в другой вкладке. Повторите действие");
+    assertScope(previous?.value, expectedBook);
+    await preserveDrafts(tx.objectStore("meta"), previous?.value);
     tx.objectStore("meta").put({
       id: "archive:" + Date.now(),
       value: { settings: previous?.value, base: oldBase, pending: oldQueue },
@@ -654,7 +676,7 @@ function validateBackup(backup) {
   if(!Array.isArray(groups)||groups.some(g=>!uuid(g.taskId)||!uuid(g.requestId)||!uuid(g.bookId)||typeof g.scope!=="string"||!Array.isArray(g.commandIDs)||g.commandIDs.some(id=>!uuid(id))))throw Error("Повреждённая группа команд помощника");
   return rows;
 }
-export async function restore(backup) {
+export async function restore(backup, expectedScope) {
   const rows = validateBackup(backup);
   const attachments=(backup.media || []).map(m=>{
     const {blobData,wavData,...record}=m;
@@ -662,7 +684,9 @@ export async function restore(backup) {
     if(blobData)record.blob=decode(blobData);if(wavData)record.wav=decode(wavData);return record;
   });
   await transaction(["base", "outbox", "meta", "messages", "media"], async (tx) => {
-    const meta=tx.objectStore("meta"),preserved=(await request(meta.getAll())).filter(m=>m.id.startsWith("chat:")||m.id.startsWith("chat-delete:")||m.id.startsWith("chat-upload:")||m.id.startsWith("ai-saved:"));
+    const meta=tx.objectStore("meta");
+    assertScope((await request(meta.get("settings")))?.value, expectedScope);
+    const preserved=(await request(meta.getAll())).filter(m=>m.id.startsWith("chat:")||m.id.startsWith("chat-delete:")||m.id.startsWith("chat-upload:")||m.id.startsWith("ai-saved:"));
     for (const name of ["base", "outbox", "meta"]) tx.objectStore(name).clear();
     tx.objectStore("base").put({ id: "snapshot", data: stateFromRows(rows) });
     for (const [store, items] of [
@@ -670,6 +694,7 @@ export async function restore(backup) {
       ["meta", backup.meta],
     ])
       for (const item of items) tx.objectStore(store).put(item);
+    await preserveDrafts(meta, backup.meta.find(item => item.id === "settings").value);
     for(const item of preserved){
       const restored=backup.meta.find(m=>m.id===item.id);
       if(item.id.startsWith("chat-upload:"))meta.put({...item,value:[...new Set([...item.value,...(restored?.value || [])])]});

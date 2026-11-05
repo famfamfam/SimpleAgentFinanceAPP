@@ -48,11 +48,13 @@ jobs:
             docker run --rm -i --network none golang:1.26 sh -c 'mkdir /test && tar -xf - -C /test && sh /test/tests/backup.sh'
       - run: npm ci
       - run: npm test
+      - run: npm run build
+      - run: go test ./backend -run 'TestWebUI|TestVersionAndWorkerUseEmbeddedAssetDigest' -count=1
       - run: npx playwright install --with-deps chromium webkit
       - name: Start server
         run: |
           go build -o /tmp/finance ./backend
-          /tmp/finance > /tmp/finance.log 2>&1 &
+          WEB_UI=react /tmp/finance > /tmp/finance.log 2>&1 &
           for i in $(seq 1 30); do
             if curl --fail --silent http://localhost:18080/api/health; then exit 0; fi
             sleep 1

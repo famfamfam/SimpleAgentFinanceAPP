@@ -17,6 +17,7 @@ test("compact entry puts nine categories before the date and a collapsed account
  await expect(page.getByRole("heading",{name:"Новая операция",exact:true})).toBeVisible();
  await page.getByRole("button",{name:"Продукты",exact:true}).click();
  await page.getByRole("button",{name:"Сохранить",exact:true}).click();
+ await expect(page.locator('#modal')).not.toBeVisible();
  const saved=await page.evaluate(async()=>{const s=await(await import('/db.js')).load();return {entry:s.state.entries[0],account:s.state.accounts[0].id};});
  expect(saved.entry.accountId).toBe(saved.account);expect(saved.entry.amount).toBe("123.00");
 });

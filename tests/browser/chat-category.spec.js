@@ -57,6 +57,7 @@ test('a renamed category ignores stale style suggestions and type remains editab
   await page.getByRole('button',{name:'Подобрать с ИИ',exact:true}).click();await expect(page.locator('.category-style-choice')).toHaveCount(3);
   expect(calls[1].name).toBe('Подарки семье');expect(calls[1].kind).toBe('income');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
+  await expect(page.locator('.assistant-result')).toContainText('Категория подтверждена');
   expect(await page.evaluate(async()=>(await(await import('/db.js')).load()).state.categories.find(c=>c.name==='Подарки семье').kind)).toBe('income');expect(inputs).toHaveLength(1);
 });
 
