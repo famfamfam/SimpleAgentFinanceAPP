@@ -23,8 +23,20 @@ if ($global:failure -eq 'build') { throw 'build failed' }
         $global:LASTEXITCODE = if ($global:failure -eq 'js-test') { 1 } else { 0 }
     }
     function global:ssh {
-        if ($args[0] -ne 'root@82.25.190.128') { throw 'SSH used the wrong server' }
-        $command = $args[1]
+        [CmdletBinding()]
+        param(
+            [Parameter(Position=0)] [string]$server,
+            [Parameter(Position=1)] [string]$remote,
+            [Parameter(ValueFromPipeline=$true)] [string]$line
+        )
+        begin { $lines = [Collections.Generic.List[string]]::new() }
+        process { if ($null -ne $line) { $lines.Add($line) } }
+        end {
+        if ($server -ne 'root@82.25.190.128') { throw 'SSH used the wrong server' }
+        $command = if ($remote -eq 'sh -s') { $lines -join "`n" } else { $remote }
+        if (($command -match 'git merge-base|install.sh') -and $remote -ne 'sh -s') {
+            throw 'Multiline SSH scripts must use stdin so shell quotes survive Windows argument parsing'
+        }
         if ($command.Contains("`r")) { throw 'Remote shell command contains Windows carriage returns' }
         $command | & sh -n
         if ($LASTEXITCODE -ne 0) { throw 'Remote shell command has invalid syntax' }
@@ -46,6 +58,7 @@ if ($global:failure -eq 'build') { throw 'build failed' }
         } else { throw 'SSH used an unexpected command' }
         $global:calls.Add($step)
         $global:LASTEXITCODE = if ($global:failure -eq $step) { 1 } else { 0 }
+        }
     }
     function global:scp {
         if ($args[0] -ne 'releases/finance-release.tar.gz' -or $args[1] -ne 'root@82.25.190.128:/opt/finance/tmp/deploy.ABCDE12345/release.tar.gz') {
