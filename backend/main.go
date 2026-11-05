@@ -4,7 +4,6 @@ import (
 	"context"
 	"embed"
 	"errors"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -18,7 +17,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-//go:embed web/*
+//go:embed web/* react-web
 var assets embed.FS
 
 var buildVersion = "dev"
@@ -60,6 +59,9 @@ func main() {
 	}
 }
 func run(ctx context.Context) error {
+	if _, err := webFiles(webMode); err != nil {
+		return err
+	}
 	secret := os.Getenv("APP_SECRET")
 	if len(secret) < 32 {
 		return errors.New("APP_SECRET must have at least 32 characters")
@@ -180,17 +182,4 @@ func env(name, fallback string) string {
 		return value
 	}
 	return fallback
-}
-func staticFiles() http.Handler {
-	sub, _ := fs.Sub(assets, "web")
-	files := http.FileServer(http.FS(sub))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/sw.js" {
-			content, _ := assets.ReadFile("web/sw.js")
-			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-			w.Write([]byte(strings.Replace(string(content), "finance-dev", "finance-"+assetVersion, 1)))
-			return
-		}
-		files.ServeHTTP(w, r)
-	})
 }

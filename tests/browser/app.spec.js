@@ -2,6 +2,7 @@ import { test, expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
+import { clientAsset } from './helpers/client-assets.js';
 import { resolve, extname } from "node:path";
 const base = process.env.TEST_URL || "http://localhost:18080";
 const registrationPassword = process.env.TEST_REGISTRATION_PASSWORD || "ci-only-registration-password";
@@ -69,7 +70,7 @@ test("offline save survives closing and opening, with no horizontal overflow", a
     try {
       if (path.includes("..") || path.startsWith("/api/")) throw Error();
       const file = path === "/" ? "index.html" : path.slice(1);
-      const data = await readFile(resolve("backend/web", file));
+      const data = await clientAsset(file);
       res.setHeader(
         "Content-Type",
         {
@@ -140,6 +141,7 @@ test("editing and deleting an unsent entry leaves no duplicate operation", async
     .getByLabel("Комментарий", { exact: true })
     .fill("Измененный текст");
   await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(page.locator('#modal')).not.toBeVisible();
   let data = await state(page);
   expect(data.pending).toHaveLength(1);
   expect(data.state.entries).toHaveLength(1);
@@ -166,6 +168,7 @@ test("an account and a category can be created offline and used in an entry", as
   await page.getByRole("button", { name: "Добавить категорию" }).click();
   await page.getByLabel("Название", { exact: true }).fill("Тестовая категория");
   await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(page.locator('#modal')).not.toBeVisible();
   expect((await state(page)).pending).toHaveLength(2);
 });
 
@@ -429,6 +432,7 @@ test("inline category creation preserves the complete operation draft and suppor
     page.getByRole("button", { name: "Подработка", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(page.locator('#modal')).not.toBeVisible();
   let local = await state(page);
   expect(local.state.entries).toHaveLength(1);
   expect(local.state.entries[0]).toMatchObject({
@@ -448,6 +452,7 @@ test("inline category creation preserves the complete operation draft and suppor
   await page.getByLabel("Время", { exact: true }).fill("00:00");
   await page.getByLabel("Сумма", { exact: true }).fill("200");
   await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(page.locator('#modal')).not.toBeVisible();
   local = await state(page);
   expect(local.state.entries).toHaveLength(1);
   expect(local.state.entries[0]).toMatchObject({
@@ -459,11 +464,13 @@ test("inline category creation preserves the complete operation draft and suppor
 
 test("opening an entry never steals focus back from a selected field", async ({ page }) => {
   await ready(page);
+  await page.getByRole('button', {name:'Добавить',exact:true}).click();
+  await expect(page.locator('#entry-time')).toBeVisible();
   const focused = await page.evaluate(async () => {
-    document.querySelector('[data-action="new-entry"]').click();
     const time = document.querySelector("#entry-time");
     time.focus();
-    await new Promise(resolve => setTimeout(resolve, 100));
+    window.dispatchEvent(new Event('finance-updated'));
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     return document.activeElement === time;
   });
   expect(focused).toBe(true);
@@ -779,7 +786,7 @@ test("a second account can be added from a transfer without losing its draft", a
   await page.getByRole("button", { name: "Перевод", exact: true }).click();
   await page.getByLabel("Сумма", { exact: true }).fill("500");
   await page.getByLabel("Время", { exact: true }).fill("18:20");
-  await page.getByRole("button", { name: "Новый счет", exact: true }).click();
+  await page.getByRole("button", { name: "Новый счет получателя", exact: true }).click();
   await page.getByLabel("Название", { exact: true }).fill("Копилка");
   await page.getByRole("button", { name: "Сохранить", exact: true }).click();
   await expect(page.getByLabel("Сумма", { exact: true })).toHaveValue("500");
@@ -813,6 +820,7 @@ test("grouped category icons filter by section and persist a new icon", async ({
   await expect(page.getByRole("button", { name: "Фрукты", exact: true })).not.toBeVisible();
   await page.getByRole("button", { name: "Метро", exact: true }).click();
   await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(page.locator('#modal')).not.toBeVisible();
   expect((await state(page)).state.categories.find(c => c.name === "Поездки на метро").icon).toBe("subway");
   await page.getByRole("button", { name: "Добавить категорию", exact: true }).click();
   await page.getByLabel("Поиск значка").fill("стоматология");

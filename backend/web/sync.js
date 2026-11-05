@@ -1,6 +1,6 @@
 import * as db from "./db.js";
 import * as chat from "./chat-db.js";
-let running = false;
+let running = null;
 export async function api(path, body, method, expectedUser) {
   const response = await fetch(path, {
     method: method || (body ? "POST" : "GET"),
@@ -24,9 +24,14 @@ export async function api(path, body, method, expectedUser) {
   if (response.status === 204) return null;
   return response.json();
 }
-export async function sync() {
-  if (running || !navigator.onLine) return;
-  running = true;
+export async function sync({ wait = false } = {}) {
+  if (!navigator.onLine) return;
+  if (running) {
+    if (!wait) return;
+    await running;
+    return sync({ wait });
+  }
+  const task = (async () => {
   let source;
   try {
     const settings = await db.meta("settings");
@@ -59,7 +64,7 @@ export async function sync() {
     if (navigator.locks)
       await navigator.locks.request(
         "finance-sync",
-        { ifAvailable: true },
+        wait ? {} : { ifAvailable: true },
         (lock) => (lock ? operation() : undefined),
       );
     else await operation();
@@ -69,9 +74,11 @@ export async function sync() {
       : true;
     if (changed) window.dispatchEvent(new CustomEvent("finance-error", { detail: error }));
     throw error;
-  } finally {
-    running = false;
   }
+  })();
+  running = task;
+  try { return await task; }
+  finally { if (running === task) running = null; }
 }
 
 export async function syncChatDeletions(settings) {

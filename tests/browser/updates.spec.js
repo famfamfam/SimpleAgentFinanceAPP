@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
-import { resolve, extname } from "node:path";
+import { clientAsset } from './helpers/client-assets.js';
+import { extname } from "node:path";
 
 test("PWA upgrade preserves pending edits, drafts and another tab's open form", async ({ page, context }) => {
   let release = "one", broken = false;
@@ -10,8 +10,7 @@ test("PWA upgrade preserves pending edits, drafts and another tab's open form", 
     try {
       if (path.includes("..") || path.startsWith("/api/") || (broken && path === "/icon-180.png")) throw Error();
       const file = path === "/" ? "index.html" : path.slice(1);
-      let content = await readFile(resolve("backend/web", file));
-      if (file === "sw.js") content = Buffer.from(content.toString().replace("finance-dev", "finance-" + release));
+      const content = await clientAsset(file, release);
       response.setHeader("Cache-Control", "no-store");
       response.setHeader("Content-Type", { ".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".png": "image/png", ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json" }[extname(file)] || "application/octet-stream");
       response.end(content);
@@ -28,6 +27,7 @@ test("PWA upgrade preserves pending edits, drafts and another tab's open form", 
     await page.getByLabel("Сумма", { exact: true }).fill("123.45");
     await page.getByRole("button", { name: "Продукты", exact: true }).click();
     await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+    await expect(page.locator('#modal')).not.toBeVisible();
     const before = await page.evaluate(async () => (await import("/db.js")).load());
     const other = await context.newPage();
     await other.goto(origin);
