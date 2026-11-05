@@ -37,6 +37,9 @@ if ($global:failure -eq 'build') { throw 'build failed' }
         if (($command -match 'git merge-base|install.sh') -and $remote -ne 'sh -s') {
             throw 'Multiline SSH scripts must use stdin so shell quotes survive Windows argument parsing'
         }
+        if ($remote -eq 'sh -s' -and -not $command.EndsWith("`n#")) {
+            throw 'Windows native stdin appends CRLF, so remote scripts must end with a comment'
+        }
         if ($command.Contains("`r")) { throw 'Remote shell command contains Windows carriage returns' }
         $command | & sh -n
         if ($LASTEXITCODE -ne 0) { throw 'Remote shell command has invalid syntax' }
