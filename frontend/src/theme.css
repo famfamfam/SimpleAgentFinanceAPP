@@ -2,16 +2,16 @@
   font-family:
     -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-fallback,
     sans-serif;
-  color: #F2F5F3;
-  background: #171B19;
+  color: #f2f5f3;
+  background: #171b19;
   font-synthesis: none;
-  --paper: #232A26;
-  --bg: #171B19;
-  --ink: #F2F5F3;
-  --muted: #B2BDB6;
-  --line: #46534B;
+  --paper: #232a26;
+  --bg: #171b19;
+  --ink: #f2f5f3;
+  --muted: #b2bdb6;
+  --line: #46534b;
   --green: #70c79c;
-  --soft: #2D3731;
+  --soft: #2d3731;
   --accent: #ffbf29;
   --red: #ffad94;
   color-scheme: dark;
