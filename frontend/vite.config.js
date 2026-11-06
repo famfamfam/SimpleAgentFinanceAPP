@@ -8,12 +8,22 @@ const proxy = {
   target: apiTarget,
   changeOrigin: false,
   // Keep the browser's same-origin Host/Origin pair for the Go CSRF check.
-  configure(server) { server.on("proxyReq", (outgoing, request) => outgoing.setHeader("Host", request.headers.host)); },
+  configure(server) {
+    server.on("proxyReq", (outgoing, request) =>
+      outgoing.setHeader("Host", request.headers.host),
+    );
+  },
 };
 export default defineConfig({
   root: fileURLToPath(new URL(".", import.meta.url)),
   plugins: [
-    { name: "canonical-modules", enforce: "pre", resolveId(id) { if (shared.test(id)) return { id, external: true }; } },
+    {
+      name: "canonical-modules",
+      enforce: "pre",
+      resolveId(id) {
+        if (shared.test(id)) return { id, external: true };
+      },
+    },
     react(),
   ],
   server: {
@@ -26,6 +36,6 @@ export default defineConfig({
   build: {
     outDir: "../backend/react-web/dist",
     emptyOutDir: true,
-    rollupOptions: { external: id => shared.test(id) },
+    rollupOptions: { external: (id) => shared.test(id) },
   },
 });
