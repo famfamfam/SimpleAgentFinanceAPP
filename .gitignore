@@ -1,5 +1,7 @@
 # Local plans and private reference files
 /docs/
+/.claude/
+/.real-review/
 /private/
 /exports/
 /backups/
@@ -22,6 +24,8 @@
 key.properties
 *.mobileprovision
 *.p12
+*.bundle
+*.dump
 /mobile/android/local.properties
 
 # Build output

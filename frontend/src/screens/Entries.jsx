@@ -1,5 +1,11 @@
 import { useEffect, useState } from "react";
-import { cents, rub, dayLabel, periodEntries } from "/model.js";
+import {
+  cents,
+  currencyCode,
+  formatMoney,
+  dayLabel,
+  periodEntries,
+} from "/model.js";
 import { useFinance } from "../FinanceProvider.jsx";
 import { ColoredIcon, Dialog, Icon } from "../components/ui.jsx";
 import Period from "../components/Period.jsx";
@@ -132,10 +138,12 @@ export default function Entries({ onEntry }) {
   const count = [filters.account, filters.kind, filters.category].filter(
     Boolean,
   ).length;
-  const total = entries.reduce(
-    (sum, entry) => sum + (entry.kind === "transfer" ? 0 : cents(entry.amount)),
-    0,
-  );
+  const totals = {};
+  for (const entry of entries) {
+    if (entry.kind === "transfer") continue;
+    const code = currencyCode(entry.currency);
+    totals[code] = (totals[code] || 0) + cents(entry.amount);
+  }
   useEffect(() => {
     setPageIndex(0);
   }, [period, filters]);
@@ -230,7 +238,12 @@ export default function Entries({ onEntry }) {
         </div>
       )}
       <p className="list-total" id="list-total">
-        Записей: {entries.length} · {rub(total)}
+        Записей: {entries.length} ·{" "}
+        {Object.entries(totals).length
+          ? Object.entries(totals)
+              .map(([code, total]) => formatMoney(total, code))
+              .join(" · ")
+          : formatMoney(0, "RUB")}
       </p>
       <section id="entries-list">
         {entries.slice(page * 100, (page + 1) * 100).map((entry) => {
@@ -282,7 +295,16 @@ export default function Entries({ onEntry }) {
                       : entry.kind === "expense"
                         ? "−"
                         : ""}
-                    {rub(cents(entry.amount))}
+                    {formatMoney(
+                      cents(entry.amount),
+                      currencyCode(entry.currency),
+                    )}
+                    {entry.kind === "transfer" &&
+                    entry.toCurrency &&
+                    currencyCode(entry.currency) !==
+                      currencyCode(entry.toCurrency)
+                      ? ` → ${formatMoney(cents(entry.toAmount), currencyCode(entry.toCurrency))}`
+                      : ""}
                   </span>
                   {entry._pending && (
                     <span className="pending">

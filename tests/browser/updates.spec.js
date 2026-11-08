@@ -105,8 +105,16 @@ test("local database v1 upgrades without losing queued financial changes", async
     });
     return { bookId: settings.bookId, command, entry };
   });
+  const dialogs = [];
+  page.on("dialog", async dialog => {
+    dialogs.push(dialog.message());
+    await dialog.accept();
+  });
   await page.goto("/");
   await page.waitForFunction(() => window.__financeReady);
+  expect(dialogs).toEqual([
+    "Перед обновлением данных сохраните формы и закройте старые окна приложения. Продолжить?",
+  ]);
   const current = await page.evaluate(async () => (await import("/db.js")).load());
   expect(current.settings.bookId).toBe(seeded.bookId);
   expect(current.state.entries[0]).toMatchObject(seeded.entry);

@@ -137,5 +137,5 @@ test('enqueue clears only the sender draft and leaves rollback-compatible values
     await db.setMeta('settings',b);
     return {sent,canonical,other,returned:await chat.readDraft(b),version:(await db.openDB()).version};
   }, ownerB);
-  expect(result).toEqual({sent:'',canonical:'',other:'Неотправленный текст A',returned:'',version:3});
+  expect(result).toEqual({sent:'',canonical:'',other:'Неотправленный текст A',returned:'',version:4});
 });

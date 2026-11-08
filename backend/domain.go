@@ -16,11 +16,12 @@ import (
 )
 
 type Account struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Opening string `json:"opening"`
-	Version int64  `json:"version"`
-	Deleted bool   `json:"deleted"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Opening  string `json:"opening"`
+	Currency string `json:"currency"`
+	Version  int64  `json:"version"`
+	Deleted  bool   `json:"deleted"`
 }
 type Category struct {
 	ID      string `json:"id"`
@@ -35,6 +36,9 @@ type Entry struct {
 	ID          string `json:"id"`
 	Kind        string `json:"kind"`
 	Amount      string `json:"amount"`
+	Currency    string `json:"currency"`
+	ToAmount    string `json:"toAmount,omitempty"`
+	ToCurrency  string `json:"toCurrency,omitempty"`
 	AccountID   string `json:"accountId"`
 	ToAccountID string `json:"toAccountId,omitempty"`
 	CategoryID  string `json:"categoryId,omitempty"`
@@ -84,7 +88,7 @@ func newToken() string {
 func hash(s string) string { b := sha256.Sum256([]byte(s)); return hex.EncodeToString(b[:]) }
 func money(s string) (int64, error) {
 	if !amountPattern.MatchString(s) {
-		return 0, errors.New("Сумма: до 999 999 999,99 ₽ и не больше двух знаков после точки")
+		return 0, errors.New("Сумма: до 999 999 999,99 и не больше двух знаков после точки")
 	}
 	negative := strings.HasPrefix(s, "-")
 	s = strings.TrimPrefix(s, "-")
@@ -108,9 +112,27 @@ func moneyString(n int64) string {
 	}
 	return fmt.Sprintf("%s%d.%02d", sign, n/100, n%100)
 }
+
+// NormalizeCurrency interprets a missing legacy currency as RUB.
+func NormalizeCurrency(code string) string {
+	if code == "" {
+		return "RUB"
+	}
+	return code
+}
+
+// ValidCurrency accepts the supported codes and the legacy empty value.
+func ValidCurrency(code string) bool {
+	switch NormalizeCurrency(code) {
+	case "RUB", "USD", "EUR", "CNY", "GBP", "CHF", "GEL", "TRY", "AED", "KZT", "BYN", "UAH":
+		return true
+	}
+	return false
+}
+
 func validName(s string) bool { return strings.TrimSpace(s) != "" && len([]rune(s)) <= 80 }
 func initialState() State {
-	s := State{Accounts: []Account{{ID: "00000000-0000-4000-8000-000000000001", Name: "Основной", Opening: "0.00", Version: 1}}, Categories: []Category{}, Entries: []Entry{}}
+	s := State{Accounts: []Account{{ID: "00000000-0000-4000-8000-000000000001", Name: "Основной", Opening: "0.00", Currency: "RUB", Version: 1}}, Categories: []Category{}, Entries: []Entry{}}
 	names := []string{"Продукты", "Кафе", "Транспорт", "Дом", "Здоровье", "Покупки", "Досуг", "Другое", "Зарплата", "Другие доходы", "Образование", "ЖКХ", "Жилье", "Маркетплейсы", "Одежда", "Животина"}
 	icons := []string{"basket", "cup", "bus", "home", "heart", "bag", "wallet", "dots", "wallet", "plus", "book", "tent", "tag", "parcel", "shirt", "paw"}
 	colors := []string{"#7dad43", "#b08bc0", "#6598c5", "#ff8b36", "#ff3e36", "#ffbd1c", "#58b8a2", "#8e9782", "#7dad43", "#58b8a2", "#6598c5", "#7dad43", "#ff4550", "#ffbd1c", "#ffbd1c", "#ffbd1c"}
@@ -157,6 +179,13 @@ func (s *State) apply(c Command, user string, revision int64) (CommandResult, er
 		if conflict(v) {
 			result.Status = "conflict"
 			return result, nil
+		}
+		if !ValidCurrency(x.Currency) {
+			return result, errors.New("Неизвестная валюта")
+		}
+		x.Currency = NormalizeCurrency(x.Currency)
+		if i >= 0 && x.Currency != NormalizeCurrency(s.Accounts[i].Currency) {
+			return result, errors.New("Валюту существующего счета изменить нельзя")
 		}
 		for _, a := range s.Accounts {
 			if a.ID != x.ID && !a.Deleted && !x.Deleted && strings.EqualFold(strings.TrimSpace(a.Name), strings.TrimSpace(x.Name)) {
@@ -226,6 +255,18 @@ func (s *State) apply(c Command, user string, revision int64) (CommandResult, er
 			if err := s.validateEntry(x); err != nil {
 				return result, err
 			}
+			x.Currency = NormalizeCurrency(x.Currency)
+			if i >= 0 && x.Currency != NormalizeCurrency(s.Entries[i].Currency) {
+				return result, errors.New("Валюту существующей операции изменить нельзя")
+			}
+			if x.Kind == "transfer" {
+				if x.ToCurrency == "" {
+					x.ToCurrency = x.Currency
+				}
+				if x.ToAmount == "" {
+					x.ToAmount = x.Amount
+				}
+			}
 		}
 		x.Author = user
 		if i >= 0 {
@@ -247,7 +288,7 @@ func (s *State) apply(c Command, user string, revision int64) (CommandResult, er
 func (s State) validateEntry(x Entry) error {
 	n, err := money(x.Amount)
 	if err != nil || n <= 0 {
-		return errors.New("Сумма должна быть положительной, с точностью до копеек")
+		return errors.New("Сумма должна быть положительной, не больше двух знаков после точки")
 	}
 	if x.Kind != "expense" && x.Kind != "income" && x.Kind != "transfer" {
 		return errors.New("Неверный тип операции")
@@ -263,21 +304,52 @@ func (s State) validateEntry(x Entry) error {
 	if len([]rune(x.Note)) > 4096 || len([]rune(x.Tags)) > 512 {
 		return errors.New("Слишком длинный комментарий или теги")
 	}
-	account := func(id string) bool {
-		return slices.ContainsFunc(s.Accounts, func(a Account) bool { return a.ID == id && !a.Deleted })
+	account := func(id string) (Account, bool) {
+		i := slices.IndexFunc(s.Accounts, func(a Account) bool { return a.ID == id && !a.Deleted })
+		if i < 0 {
+			return Account{}, false
+		}
+		return s.Accounts[i], true
 	}
-	if !account(x.AccountID) {
+	source, ok := account(x.AccountID)
+	if !ok {
 		return errors.New("Счет недоступен")
 	}
+	if !ValidCurrency(x.Currency) || !ValidCurrency(source.Currency) || NormalizeCurrency(x.Currency) != NormalizeCurrency(source.Currency) {
+		return errors.New("Валюта операции не соответствует счету")
+	}
 	if x.Kind == "transfer" {
-		if x.ToAccountID == x.AccountID || !account(x.ToAccountID) {
+		destination, ok := account(x.ToAccountID)
+		if x.ToAccountID == x.AccountID || !ok {
 			return errors.New("Выберите другой счет перевода")
 		}
 		if x.CategoryID != "" {
 			return errors.New("У перевода нет категории")
 		}
+		if !ValidCurrency(destination.Currency) || !ValidCurrency(x.ToCurrency) {
+			return errors.New("Неизвестная валюта перевода")
+		}
+		sourceCurrency := NormalizeCurrency(x.Currency)
+		destinationCurrency := NormalizeCurrency(destination.Currency)
+		if x.ToCurrency == "" {
+			if sourceCurrency != destinationCurrency {
+				return errors.New("Укажите валюту счета получателя")
+			}
+		} else if x.ToCurrency != destinationCurrency {
+			return errors.New("Валюта зачисления не соответствует счету")
+		}
+		if x.ToAmount == "" {
+			if sourceCurrency != destinationCurrency {
+				return errors.New("Укажите сумму зачисления")
+			}
+		} else {
+			to, err := money(x.ToAmount)
+			if err != nil || to <= 0 || (sourceCurrency == destinationCurrency && to != n) {
+				return errors.New("Неверная сумма зачисления")
+			}
+		}
 	} else {
-		if x.ToAccountID != "" {
+		if x.ToAccountID != "" || x.ToCurrency != "" || x.ToAmount != "" {
 			return errors.New("Второй счет допустим только у перевода")
 		}
 		if !slices.ContainsFunc(s.Categories, func(c Category) bool { return c.ID == x.CategoryID && c.Kind == x.Kind && !c.Deleted }) {

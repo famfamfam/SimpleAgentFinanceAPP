@@ -1,4 +1,4 @@
-import { initialState, cents, validateEntry, assistantContext, bufferBase64, base64Buffer } from "./model.js";
+import { initialState, cents, currencyCode, summarizeByCurrency, validateEntry, assistantContext, bufferBase64, base64Buffer } from "./model.js";
 import { draftValue, putDraft, preserveDrafts } from "./chat-db.js";
 const name =
   location.pathname === "/benchmark.html"
@@ -7,34 +7,50 @@ const name =
 let connection;
 export function openDB() {
   if (connection) return connection;
-  connection = new Promise((resolve, reject) => {
-    const r = indexedDB.open(name, 3);
-    r.onupgradeneeded = (event) => {
-      for (const store of ["meta", "base", "outbox"])
-        if (!r.result.objectStoreNames.contains(store))
-          r.result.createObjectStore(store, { keyPath: "id" });
-      for (const name of ["messages", "media"]) if (!r.result.objectStoreNames.contains(name)) {
-        const store = r.result.createObjectStore(name, { keyPath:"key" });
-        store.createIndex("scope", "scope");
-        if (name === "messages") store.createIndex("scope-created", ["scope","createdAt","id"]);
-      }
-      if (event.oldVersion === 1) {
-        const store = r.transaction.objectStore("base"),
-          rows = store.getAll();
-        rows.onsuccess = () => {
-          store.clear();
-          store.put({ id: "snapshot", data: stateFromRows(rows.result) });
-        };
-      }
-    };
-    r.onsuccess = () => {
-      r.result.onversionchange = () => r.result.close();
-      resolve(r.result);
-    };
-    r.onerror = () => reject(r.error);
-    r.onblocked = () =>
-      reject(Error("Закройте другие вкладки приложения и повторите"));
-  });
+  connection = (async () => {
+    let databases;
+    try { databases = await indexedDB.databases?.(); } catch {}
+    let current = Array.isArray(databases)
+      ? databases.find(db => db.name === name)?.version || 0
+      : await new Promise(resolve => {
+          const probe = indexedDB.open(name); // без версии: не апгрейдит и не блокируется
+          let created = false;
+          probe.onupgradeneeded = () => { created = true; }; // срабатывает только при создании базы
+          probe.onsuccess = () => { resolve(created ? 0 : probe.result.version); probe.result.close(); };
+          probe.onerror = () => resolve(0);
+        });
+    if (current > 0 && current < 4 &&
+        !window.confirm("Перед обновлением данных сохраните формы и закройте старые окна приложения. Продолжить?"))
+      throw Error("Обновление данных отменено");
+    return new Promise((resolve, reject) => {
+      const r = indexedDB.open(name, 4);
+      r.onupgradeneeded = (event) => {
+        for (const store of ["meta", "base", "outbox"])
+          if (!r.result.objectStoreNames.contains(store))
+            r.result.createObjectStore(store, { keyPath: "id" });
+        for (const name of ["messages", "media"]) if (!r.result.objectStoreNames.contains(name)) {
+          const store = r.result.createObjectStore(name, { keyPath:"key" });
+          store.createIndex("scope", "scope");
+          if (name === "messages") store.createIndex("scope-created", ["scope","createdAt","id"]);
+        }
+        if (event.oldVersion === 1) {
+          const store = r.transaction.objectStore("base"),
+            rows = store.getAll();
+          rows.onsuccess = () => {
+            store.clear();
+            store.put({ id: "snapshot", data: stateFromRows(rows.result) });
+          };
+        }
+      };
+      r.onsuccess = () => {
+        r.result.onversionchange = () => r.result.close();
+        resolve(r.result);
+      };
+      r.onerror = () => reject(r.error);
+      r.onblocked = () =>
+        reject(Error("Закройте другие вкладки приложения и повторите"));
+    });
+  })().catch(error => { connection = undefined; throw error; });
   return connection;
 }
 export const request = (r) =>
@@ -243,6 +259,14 @@ function viewState(base, pending) {
   return state;
 }
 
+function commandCurrencies(entity, data) {
+  if (entity === "account" || entity === "entry") data.currency = currencyCode(data.currency);
+  if (entity === "entry" && data.kind === "transfer") {
+    data.toCurrency = currencyCode(data.toCurrency || data.currency);
+    if (!data.toAmount && data.toCurrency === data.currency) data.toAmount = data.amount;
+  }
+  return data;
+}
 export async function save(entity, data, expectedBook) {
   return saveMany([{ entity, data }], expectedBook);
 }
@@ -262,7 +286,7 @@ export async function saveMany(items, expectedBook, imported, assistantID) {
     const settings = await request(tx.objectStore("meta").get("settings"));
     assertScope(settings.value, expected);
     const outbox = tx.objectStore("outbox"),
-      all = await request(outbox.getAll()),
+      all = (await request(outbox.getAll())).sort((a, b) => a.order - b.order),
       snapshot = await request(tx.objectStore("base").get("snapshot"));
     const metaStore = tx.objectStore("meta");
     let result, results, marker;
@@ -306,7 +330,7 @@ export async function saveMany(items, expectedBook, imported, assistantID) {
         );
     }
     let order = Math.max(Date.now(), ...all.map((x) => x.order + 1));
-    const commandIDs=[];
+    const commandIDs=[], currentState = viewState(snapshot ? [snapshot] : [], all);
     for (const { entity, data } of items) {
       if (!keyFor(entity) || typeof data?.id !== "string")
         throw Error("Неверная локальная запись");
@@ -331,6 +355,37 @@ export async function saveMany(items, expectedBook, imported, assistantID) {
         last = relevant.at(-1);
       if (last?.status !== "pending" && last)
         throw Error("Сначала разрешите конфликт этой записи");
+      if (last && !last.sent && entity !== "category" && !last.data.currency) {
+        last.sent = true;
+        outbox.put(last);
+      }
+      commandCurrencies(entity, clean);
+      const state = currentState;
+      if (entity === "account") {
+        const previous = state.accounts.find(a => a.id === clean.id);
+        if (previous && currencyCode(previous.currency) !== clean.currency)
+          throw Error("Нельзя изменить валюту счёта");
+      } else if (entity === "entry") {
+        const previous = state.entries.find(e => e.id === clean.id);
+        if (previous && currencyCode(previous.currency) !== clean.currency)
+          throw Error("Нельзя изменить валюту существующей операции");
+        if (!clean.deleted) {
+          const source = state.accounts.find(a => a.id === clean.accountId);
+          if (!source || currencyCode(source.currency) !== clean.currency)
+            throw Error("Валюта операции не совпадает с валютой счёта");
+          if (clean.kind === "transfer") {
+            const target = state.accounts.find(a => a.id === clean.toAccountId);
+            if (!target || currencyCode(target.currency) !== clean.toCurrency ||
+                !clean.toAmount || cents(clean.toAmount) <= 0 ||
+                (clean.currency === clean.toCurrency && cents(clean.toAmount) !== cents(clean.amount)))
+              throw Error("Проверьте сумму и валюту зачисления");
+          } else if (clean.toCurrency || clean.toAmount || clean.toAccountId) {
+            throw Error("Второй счёт и сумма допустимы только у перевода");
+          }
+        }
+      }
+      const records = state[keyFor(entity)], index = records.findIndex(row => row.id === clean.id);
+      if (index < 0) records.push(clean); else records[index] = clean;
       if (last && !last.sent) {
         last.data = clean;
         outbox.put(last);
@@ -499,7 +554,7 @@ export async function resolveConflict(entity, id, keepLocal, expectedBook) {
       store.put({
         id: crypto.randomUUID(),
         entity,
-        data: relevant.at(-1).data,
+        data: commandCurrencies(entity, { ...relevant.at(-1).data }),
         base: current?.version || 0,
         depends: "",
         order: Date.now(),
@@ -550,7 +605,7 @@ export async function backup() {
     attachments.push(row);
   }
   return {
-    format: "finance-backup-v3",
+    format: "finance-backup-v4",
     origin: location.origin,
     createdAt: new Date().toISOString(),
     base,
@@ -574,13 +629,27 @@ export async function readBackup(file) {
 }
 function validateBackup(backup) {
   if (
-    !["finance-backup-v1", "finance-backup-v2", "finance-backup-v3"].includes(backup?.format) ||
+    !["finance-backup-v1", "finance-backup-v2", "finance-backup-v3", "finance-backup-v4"].includes(backup?.format) ||
     !Array.isArray(backup.base) ||
     !Array.isArray(backup.outbox) ||
     !Array.isArray(backup.meta) ||
     !backup.meta.some((x) => x?.id === "settings")
   )
     throw Error("Это не резервная копия приложения");
+  const objects = [backup], seen = new WeakSet();
+  while (objects.length) {
+    const value = objects.pop();
+    if (!value || typeof value !== "object" || seen.has(value)) continue;
+    seen.add(value);
+    for (const [key, child] of Object.entries(value)) {
+      if ((key === "currency" || key === "toCurrency") && child != null && child !== "") {
+        const code = currencyCode(child);
+        if (backup.format !== "finance-backup-v4" && code !== "RUB")
+          throw Error("Старая копия содержит данные в другой валюте");
+      }
+      if (child && typeof child === "object") objects.push(child);
+    }
+  }
   const rows = expandBase(backup.base);
   if (rows.length > 51000 || backup.outbox.length > 100000)
     throw Error("Копия слишком велика");
@@ -597,6 +666,7 @@ function validateBackup(backup) {
     const d = item.data;
     if (item.entity === "entry") {
       cents(d.amount);
+      if (d.toAmount != null && d.toAmount !== "") cents(d.toAmount);
       if (
         !["expense", "income", "transfer"].includes(d.kind) ||
         !/^\d{4}-\d{2}-\d{2}$/.test(d.date) ||
@@ -663,7 +733,7 @@ function validateBackup(backup) {
         (!uuid(value.taskId) || !Number.isFinite(value.updatedAt) || !Array.isArray(value.previous) || value.previous.length > 4 || value.previous.some(t => !["user","assistant"].includes(t.role) || typeof t.content !== "string")))
       throw Error("Поврежденный контекст помощника");
   }
-  if(backup.format==="finance-backup-v3"){
+  if(["finance-backup-v3", "finance-backup-v4"].includes(backup.format)){
     if(!Array.isArray(backup.messages)||!Array.isArray(backup.media))throw Error("Повреждённый архив переписки");
     for(const records of [backup.messages,backup.media]){
       if(records.length>100000 || new Set(records.map(m=>m?.key)).size!==records.length)throw Error("Повреждённые ключи переписки");
@@ -674,6 +744,16 @@ function validateBackup(backup) {
   }
   const groups=backup.meta.find(m=>m.id==="ai-groups")?.value || [];
   if(!Array.isArray(groups)||groups.some(g=>!uuid(g.taskId)||!uuid(g.requestId)||!uuid(g.bookId)||typeof g.scope!=="string"||!Array.isArray(g.commandIDs)||g.commandIDs.some(id=>!uuid(id))))throw Error("Повреждённая группа команд помощника");
+  const validateBook = (base, pending) => {
+    if (!Array.isArray(base) || !Array.isArray(pending)) throw Error("Повреждённый архив книги");
+    const state = stateFromRows(expandBase(base));
+    summarizeByCurrency(state, state.entries);
+    const view = viewState(base, [...pending].sort((a, b) => a.order - b.order));
+    summarizeByCurrency(view, view.entries);
+  };
+  validateBook(backup.base, backup.outbox);
+  for (const item of backup.meta)
+    if (item.id.startsWith("archive:")) validateBook(item.value?.base, item.value?.pending);
   return rows;
 }
 export async function restore(backup, expectedScope) {

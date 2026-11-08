@@ -110,6 +110,28 @@ func touchChatTask(ctx context.Context, tx pgx.Tx, user, book, task string) erro
 	return nil
 }
 
+func requireChatDataVersion(m ChatMessage, version int) error {
+	if m.Result == nil {
+		return nil
+	}
+	return requireAssistantDataVersion(*m.Result, version)
+}
+
+func requireLockedBookDataVersion(ctx context.Context, tx pgx.Tx, book string) error {
+	if dataVersionFromContext(ctx) >= 4 {
+		return nil
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, `SELECT state FROM books WHERE id=$1`, book).Scan(&raw); err != nil {
+		return err
+	}
+	var state State
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return err
+	}
+	return requireDataVersion(state, dataVersionFromContext(ctx))
+}
+
 func (a *App) chatHistory(w http.ResponseWriter, r *http.Request) error {
 	u, err := a.user(r)
 	if err != nil {
@@ -123,6 +145,9 @@ func (a *App) chatHistory(w http.ResponseWriter, r *http.Request) error {
 	defer tx.Rollback(r.Context())
 	epoch, seq, err := chatHead(r.Context(), tx, u.ID, book)
 	if err != nil {
+		return err
+	}
+	if err = requireLockedBookDataVersion(r.Context(), tx, book); err != nil {
 		return err
 	}
 	page := chatPage{Messages: []ChatMessage{}, Epoch: epoch, Cursor: seq}
@@ -169,6 +194,9 @@ func (a *App) chatHistory(w http.ResponseWriter, r *http.Request) error {
 		}
 		m.Audio, m.Media, m.Result, m.ReplyTo = body.Audio, body.Media, body.Result, body.ReplyTo
 		m.Expired = body.Expired
+		if err = requireChatDataVersion(m, dataVersionFromContext(r.Context())); err != nil {
+			return err
+		}
 		if err = json.Unmarshal(ids, &m.AppliedIDs); err != nil {
 			return err
 		}
@@ -753,6 +781,14 @@ func (a *App) importChat(w http.ResponseWriter, r *http.Request) error {
 	epoch, _, err := chatHead(r.Context(), tx, u.ID, book)
 	if err != nil {
 		return err
+	}
+	if err = requireLockedBookDataVersion(r.Context(), tx, book); err != nil {
+		return err
+	}
+	for _, m := range in.Messages {
+		if err = requireChatDataVersion(m, dataVersionFromContext(r.Context())); err != nil {
+			return err
+		}
 	}
 	if epoch != in.Epoch {
 		return apiError{410, "Переписка была очищена. Обновите экран перед переносом"}

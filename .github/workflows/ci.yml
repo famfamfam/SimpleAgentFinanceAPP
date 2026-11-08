@@ -54,7 +54,7 @@ jobs:
       - name: Start server
         run: |
           go build -o /tmp/finance ./backend
-          WEB_UI=react /tmp/finance > /tmp/finance.log 2>&1 &
+          /tmp/finance > /tmp/finance.log 2>&1 &
           for i in $(seq 1 30); do
             if curl --fail --silent http://localhost:18080/api/health; then exit 0; fi
             sleep 1

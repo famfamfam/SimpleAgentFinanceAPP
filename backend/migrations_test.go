@@ -80,7 +80,11 @@ func TestVersionAndWorkerUseEmbeddedAssetDigest(t *testing.T) {
 	}
 	response = httptest.NewRecorder()
 	a.routes().ServeHTTP(response, httptest.NewRequest("GET", "/sw.js", nil))
-	if response.Code != 200 || !strings.Contains(response.Body.String(), "finance-"+assetVersion) || strings.Contains(response.Body.String(), "finance-dev") || response.Header().Get("Cache-Control") != "no-cache" {
+	if _, err := fs.Stat(assets, "react-web/dist/index.html"); err != nil {
+		if response.Code != 503 || response.Header().Get("Cache-Control") != "no-cache" {
+			t.Fatal("missing worker build must return 503", response)
+		}
+	} else if response.Code != 200 || !strings.Contains(response.Body.String(), "finance-"+assetVersion) || strings.Contains(response.Body.String(), "finance-dev") || response.Header().Get("Cache-Control") != "no-cache" {
 		t.Fatal("worker version does not match embedded assets", response)
 	}
 }

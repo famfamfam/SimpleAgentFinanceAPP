@@ -4,7 +4,7 @@ let running = null;
 export async function api(path, body, method, expectedUser) {
   const response = await fetch(path, {
     method: method || (body ? "POST" : "GET"),
-    headers: { ...(body?{"Content-Type":"application/json"}:{}),...(expectedUser?{"X-Finance-User":expectedUser}:{}) },
+    headers: { "X-Finance-Data-Version":"4",...(body?{"Content-Type":"application/json"}:{}),...(expectedUser?{"X-Finance-User":expectedUser}:{}) },
     body: body ? JSON.stringify(body) : undefined,
     credentials: "same-origin",
     cache: "no-store",

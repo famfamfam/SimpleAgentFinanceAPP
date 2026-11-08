@@ -52,7 +52,6 @@ services:
     image: ${APP_IMAGE:-financeapp:local}
     restart: unless-stopped
     environment:
-      WEB_UI: ${WEB_UI:-react}
       DATABASE_URL: postgres://finance:${POSTGRES_PASSWORD}@db:5432/finance?sslmode=disable
       REDIS_URL: redis://redis:6379/0
       APP_SECRET: ${APP_SECRET:?Set APP_SECRET in .env}

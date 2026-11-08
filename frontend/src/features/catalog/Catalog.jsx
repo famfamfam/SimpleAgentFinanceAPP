@@ -1,7 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import * as db from "/db.js";
 import { api, sync } from "/sync.js";
-import { cents, decimal, colors, icons } from "/model.js";
+import {
+  cents,
+  decimal,
+  colors,
+  icons,
+  currencies,
+  currencyCode,
+  formatMoney,
+  summarizeByCurrency,
+} from "/model.js";
 import { iconNames, iconGroups } from "/icons.js";
 import { useFinance } from "../../FinanceProvider.jsx";
 import { Dialog, Icon, ColoredIcon } from "../../components/ui.jsx";
@@ -246,6 +255,9 @@ export function Catalog({ entity, onClose }) {
   const [kind, setKind] = useState("");
   const [editing, setEditing] = useState(null);
   const account = entity === "account";
+  const balances = account
+    ? summarizeByCurrency(current.state, current.state.entries).balances
+    : null;
   const items = (
     account ? current.state.accounts : current.state.categories
   ).filter(
@@ -311,6 +323,13 @@ export function Catalog({ entity, onClose }) {
             )}
             <span className="grow">
               {x.name}
+              {account && (
+                <span className="small">
+                  {" "}
+                  · Остаток:{" "}
+                  {formatMoney(balances[x.id], currencyCode(x.currency))}
+                </span>
+              )}
               {!account && (
                 <span className="small">
                   {" "}
@@ -374,7 +393,7 @@ export function CatalogForm({
     version: 0,
     deleted: false,
     ...(account
-      ? { opening: "0.00" }
+      ? { opening: "0.00", currency: "RUB" }
       : { kind: initialKind || "expense", color: colors[0], icon: "dots" }),
     ...draft,
     ...item,
@@ -611,6 +630,25 @@ export function CatalogForm({
         </div>
         {account ? (
           <>
+            <label htmlFor="catalog-currency">Валюта счета</label>
+            <select
+              id="catalog-currency"
+              value={currencyCode(form.currency)}
+              disabled={existing}
+              onChange={(e) =>
+                setForm((prev) => ({
+                  ...prev,
+                  currency: e.target.value,
+                  opening: "0.00",
+                }))
+              }
+            >
+              {currencies.map((code) => (
+                <option key={code} value={code}>
+                  {code}
+                </option>
+              ))}
+            </select>
             <label htmlFor="catalog-opening">Начальный остаток</label>
             <input
               id="catalog-opening"

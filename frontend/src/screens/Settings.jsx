@@ -3,7 +3,14 @@ import * as db from "/db.js";
 import * as chat from "/chat-db.js";
 import { api, sync } from "/sync.js";
 import { APP_VERSION } from "/release.js";
-import { cents, initialState, periodRange, rub, today } from "/model.js";
+import {
+  cents,
+  initialState,
+  periodRange,
+  currencyCode,
+  formatMoney,
+  today,
+} from "/model.js";
 import { useFinance } from "../FinanceProvider.jsx";
 import { Dialog, Icon } from "../components/ui.jsx";
 import { Catalog, CatalogForm } from "../features/catalog/Catalog.jsx";
@@ -699,7 +706,14 @@ export default function Settings({ visible }) {
                 <span>
                   {e.date} · {label(e)} · {e.note}
                 </span>
-                <strong>{rub(cents(e.amount))}</strong>
+                <strong>
+                  {formatMoney(cents(e.amount), currencyCode(e.currency))}
+                  {e.kind === "transfer" &&
+                  e.toCurrency &&
+                  currencyCode(e.currency) !== currencyCode(e.toCurrency)
+                    ? ` → ${formatMoney(cents(e.toAmount), currencyCode(e.toCurrency))}`
+                    : ""}
+                </strong>
                 {proposal.duplicates.includes(e.id) && (
                   <label className="check">
                     <input type="checkbox" name="duplicates" value={e.id} />
@@ -735,11 +749,13 @@ export default function Settings({ visible }) {
                   const archive = await db.meta(x.id);
                   download(
                     db.backupFile({
-                      format: "finance-backup-v2",
+                      format: "finance-backup-v4",
                       origin: location.origin,
                       base: archive.base,
                       outbox: archive.pending,
                       meta: [{ id: "settings", value: archive.settings }],
+                      messages: [],
+                      media: [],
                     }),
                     "finance-archive.json",
                   );

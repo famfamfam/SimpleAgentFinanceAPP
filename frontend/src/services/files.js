@@ -37,6 +37,7 @@ async function fileRequest(path, options) {
   try {
     response = await fetch(path, {
       ...options,
+      headers: { ...options.headers, "X-Finance-Data-Version": "4" },
       signal: AbortSignal.timeout(30000),
     });
   } catch {

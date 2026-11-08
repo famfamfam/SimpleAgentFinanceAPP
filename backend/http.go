@@ -25,6 +25,57 @@ type apiError struct {
 	message string
 }
 
+type dataVersionKey struct{}
+
+func requestDataVersion(r *http.Request) int {
+	if r.Header.Get("X-Finance-Data-Version") == "4" {
+		return 4
+	}
+	return 0
+}
+
+func dataVersionFromContext(ctx context.Context) int {
+	if version, ok := ctx.Value(dataVersionKey{}).(int); ok {
+		return version
+	}
+	return 4
+}
+
+func clientUpdateRequired() error {
+	return apiError{http.StatusUpgradeRequired, "Обновите приложение для работы с валютами"}
+}
+
+func requireDataVersion(state State, version int) error {
+	if version >= 4 {
+		return nil
+	}
+	for _, a := range state.Accounts {
+		if NormalizeCurrency(a.Currency) != "RUB" {
+			return clientUpdateRequired()
+		}
+	}
+	for _, e := range state.Entries {
+		if NormalizeCurrency(e.Currency) != "RUB" || NormalizeCurrency(e.ToCurrency) != "RUB" {
+			return clientUpdateRequired()
+		}
+	}
+	return nil
+}
+
+func requireCommandDataVersion(c Command, version int) error {
+	if version >= 4 || (c.Entity != "account" && c.Entity != "entry") {
+		return nil
+	}
+	var currencies struct {
+		Currency   string `json:"currency"`
+		ToCurrency string `json:"toCurrency"`
+	}
+	if json.Unmarshal(c.Data, &currencies) == nil && (NormalizeCurrency(currencies.Currency) != "RUB" || NormalizeCurrency(currencies.ToCurrency) != "RUB") {
+		return clientUpdateRequired()
+	}
+	return nil
+}
+
 const requestTimeout = 75 * time.Second
 
 func (e apiError) Error() string { return e.message }
@@ -61,7 +112,11 @@ func endpoint(fn func(http.ResponseWriter, *http.Request) error) http.HandlerFun
 			}
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.WriteHeader(status)
-			json.NewEncoder(w).Encode(map[string]any{"error": message})
+			response := map[string]any{"error": message}
+			if status == http.StatusUpgradeRequired {
+				response["code"] = "client_update_required"
+			}
+			json.NewEncoder(w).Encode(response)
 		}
 	}
 }
@@ -151,6 +206,9 @@ func (a *App) routes() http.Handler {
 				http.Error(w, "Internal error", 500)
 			}
 		}()
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			r = r.WithContext(context.WithValue(r.Context(), dataVersionKey{}, requestDataVersion(r)))
+		}
 		mux.ServeHTTP(w, r)
 	})
 }
@@ -692,6 +750,9 @@ func (a *App) snapshot(ctx context.Context, user, book string) (Snapshot, error)
 		return out, err
 	}
 	err = json.Unmarshal(data, &out.State)
+	if err == nil {
+		err = requireDataVersion(out.State, dataVersionFromContext(ctx))
+	}
 	return out, err
 }
 func (a *App) getState(w http.ResponseWriter, r *http.Request) error {
@@ -730,6 +791,10 @@ func (a *App) push(w http.ResponseWriter, r *http.Request) error {
 func (a *App) applyCommands(ctx context.Context, user, book string, commands []Command) (Snapshot, error) {
 	return a.apply(ctx, user, book, commands, false)
 }
+func (a *App) applyVersion(ctx context.Context, user, book string, commands []Command, atomic bool, version int) (Snapshot, error) {
+	return a.apply(context.WithValue(ctx, dataVersionKey{}, version), user, book, commands, atomic)
+}
+
 func (a *App) apply(ctx context.Context, user, book string, commands []Command, atomic bool) (Snapshot, error) {
 	tx, err := a.db.Begin(ctx)
 	if err != nil {
@@ -764,6 +829,9 @@ func (a *App) applyInTx(ctx context.Context, tx pgx.Tx, user, book string, comma
 	if err = json.Unmarshal(raw, &out.State); err != nil {
 		return out, err
 	}
+	if err = requireDataVersion(out.State, dataVersionFromContext(ctx)); err != nil {
+		return out, err
+	}
 	for _, c := range commands {
 		if !uuidPattern.MatchString(c.ID) {
 			return out, bad("Неверный ID команды")
@@ -787,7 +855,13 @@ func (a *App) applyInTx(ctx context.Context, tx pgx.Tx, user, book string, comma
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return out, err
 		}
+		if err = requireCommandDataVersion(c, dataVersionFromContext(ctx)); err != nil {
+			return out, err
+		}
 		result, validation := out.State.apply(c, user, out.Revision+1)
+		if err = requireDataVersion(out.State, dataVersionFromContext(ctx)); err != nil {
+			return out, err
+		}
 		if validation != nil {
 			result = CommandResult{ID: c.ID, Status: "invalid", Error: validation.Error()}
 		} else if result.Status == "ok" {

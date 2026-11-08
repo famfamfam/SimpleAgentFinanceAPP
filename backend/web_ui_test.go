@@ -7,49 +7,51 @@ import (
 	"testing"
 )
 
-func TestWebUIRejectsUnknownModeAndMissingBuild(t *testing.T) {
-	if _, err := webFiles("typo"); err == nil {
-		t.Fatal("invalid UI must not silently select another client")
-	}
-	if _, err := webFiles("legacy"); err != nil {
-		t.Fatal(err)
-	}
-	_, built := fs.Stat(assets, "react-web/dist/index.html")
-	_, err := webFiles("react")
-	if (built == nil) != (err == nil) {
-		t.Fatalf("React mode must require its build, stat=%v mode=%v", built, err)
-	}
-}
-
-func TestWebUIModeChangeInvalidatesWorkerWithoutChangingDataModules(t *testing.T) {
-	if assetDigest("react") == assetDigest("legacy") {
-		t.Fatal("UI setting alone must change worker identity")
-	}
-	for _, mode := range []string{"legacy", "react"} {
-		if _, err := webFiles(mode); err != nil {
-			continue
+func TestWebUIRequiresBuildWithoutHidingSharedResources(t *testing.T) {
+	_, buildErr := fs.Stat(assets, "react-web/dist/index.html")
+	handler := (&App{}).routes()
+	for _, name := range []string{"/", "/index.html", "/sw.js", "/db.js", "/chat-db.js", "/sync.js", "/benchmark.html", "/benchmark.css", "/assets/", "/missing"} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest("GET", name, nil))
+		want := 200
+		if name == "/assets/" || name == "/missing" {
+			want = 404
 		}
-		handler := staticFilesFor(mode)
-		for _, path := range []string{"/", "/db.js", "/chat-db.js", "/sw.js"} {
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, httptest.NewRequest("GET", path, nil))
-			if response.Code != 200 {
-				t.Fatalf("%s %s: %d", mode, path, response.Code)
+		if buildErr != nil && (name == "/" || name == "/index.html" || name == "/sw.js") {
+			want = 503
+		}
+		if response.Code != want {
+			t.Fatalf("%s: got %d, want %d", name, response.Code, want)
+		}
+		cache := "public, max-age=3600"
+		if name == "/" || name == "/sw.js" || strings.HasSuffix(name, ".html") {
+			cache = "no-cache"
+		}
+		if response.Header().Get("Cache-Control") != cache || !strings.Contains(response.Header().Get("Content-Security-Policy"), "script-src 'self'") || response.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("%s: security or cache headers changed", name)
+		}
+		if want == 503 && !strings.Contains(response.Body.String(), "npm run build") {
+			t.Fatal("missing build instructions")
+		}
+		if name == "/sw.js" && want == 200 {
+			worker := response.Body.String()
+			if !strings.Contains(worker, "finance-"+assetDigest()) || !strings.Contains(worker, "ACTIVATE_UPDATE") || !strings.Contains(worker, "/assets/") || strings.Contains(worker, `"/app.js"`) {
+				t.Fatal("worker missing built assets or safe activation")
 			}
-			if path == "/sw.js" {
-				worker := response.Body.String()
-				if !strings.Contains(worker, "finance-"+assetDigest(mode)) || !strings.Contains(worker, "ACTIVATE_UPDATE") {
-					t.Fatal("worker must preserve identity and safe activation")
+			fs.WalkDir(assets, "react-web/dist/assets", func(name string, entry fs.DirEntry, err error) error {
+				if err != nil {
+					t.Fatal(err)
 				}
-				if mode == "react" && (!strings.Contains(worker, "/assets/") || strings.Contains(worker, `"/app.js"`)) {
-					t.Fatal("React worker must cache actual build, not legacy entrypoint")
+				if !entry.IsDir() && !strings.Contains(worker, "/"+strings.TrimPrefix(name, "react-web/dist/")) {
+					t.Errorf("worker omits %s", name)
 				}
-			}
-			if path == "/db.js" || path == "/chat-db.js" {
-				expected, _ := assets.ReadFile("web" + path)
-				if response.Body.String() != string(expected) {
-					t.Fatalf("%s changed canonical module %s", mode, path)
-				}
+				return nil
+			})
+		}
+		if name == "/db.js" || name == "/chat-db.js" || name == "/sync.js" {
+			expected, _ := assets.ReadFile("web" + name)
+			if response.Body.String() != string(expected) {
+				t.Fatalf("canonical module changed: %s", name)
 			}
 		}
 	}

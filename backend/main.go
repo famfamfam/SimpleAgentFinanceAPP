@@ -59,9 +59,6 @@ func main() {
 	}
 }
 func run(ctx context.Context) error {
-	if _, err := webFiles(webMode); err != nil {
-		return err
-	}
 	secret := os.Getenv("APP_SECRET")
 	if len(secret) < 32 {
 		return errors.New("APP_SECRET must have at least 32 characters")

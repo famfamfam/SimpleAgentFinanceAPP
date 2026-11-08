@@ -76,7 +76,21 @@ func entrySignature(e Entry) string {
 	if amount, err := money(e.Amount); err == nil {
 		e.Amount = moneyString(amount)
 	}
-	return strings.Join([]string{e.Kind, e.Amount, e.AccountID, e.ToAccountID, e.CategoryID, e.Date, e.Time, e.Note, e.Tags}, "\x00")
+	e.Currency = NormalizeCurrency(e.Currency)
+	if e.Kind == "transfer" {
+		if e.ToCurrency == "" {
+			e.ToCurrency = e.Currency
+		} else {
+			e.ToCurrency = NormalizeCurrency(e.ToCurrency)
+		}
+		if e.ToAmount == "" && e.Currency == e.ToCurrency {
+			e.ToAmount = e.Amount
+		}
+		if amount, err := money(e.ToAmount); err == nil {
+			e.ToAmount = moneyString(amount)
+		}
+	}
+	return strings.Join([]string{e.Kind, e.Amount, e.Currency, e.AccountID, e.ToAccountID, e.ToCurrency, e.ToAmount, e.CategoryID, e.Date, e.Time, e.Note, e.Tags}, "\x00")
 }
 func parseXLSX(data []byte, state State) (ImportProposal, error) {
 	p := ImportProposal{ID: newID(), Commands: []Command{}, Entries: []Entry{}, Duplicates: []string{}, Errors: []string{}}
@@ -100,17 +114,24 @@ func parseXLSX(data []byte, state State) (ImportProposal, error) {
 			existing[entrySignature(e)]++
 		}
 	}
-	account := func(name string) (string, error) {
+	account := func(name, currency string) (string, error) {
 		name = strings.TrimSpace(name)
 		if !validName(name) {
 			return "", fmt.Errorf("не указан счет")
 		}
+		if !ValidCurrency(currency) {
+			return "", fmt.Errorf("неизвестная валюта счета: %s", currency)
+		}
+		currency = NormalizeCurrency(currency)
 		for _, x := range state.Accounts {
 			if !x.Deleted && strings.EqualFold(strings.TrimSpace(x.Name), name) {
+				if NormalizeCurrency(x.Currency) != currency {
+					return "", fmt.Errorf("валюта счета %s не совпадает: %s и %s", name, NormalizeCurrency(x.Currency), currency)
+				}
 				return x.ID, nil
 			}
 		}
-		x := Account{ID: newID(), Name: name, Opening: "0.00"}
+		x := Account{ID: newID(), Name: name, Opening: "0.00", Currency: currency}
 		state.Accounts = append(state.Accounts, x)
 		p.Commands = append(p.Commands, Command{ID: newID(), Entity: "account", Data: jsonBytes(x)})
 		p.NewAccounts++
@@ -196,37 +217,43 @@ func parseXLSX(data []byte, state State) (ImportProposal, error) {
 					e.Time = "00:00"
 				}
 			}
-			e.Amount, err = decimalCell(values[3])
-			if err != nil {
-				rowError(err)
-				continue
-			}
-			second, err := decimalCell(values[5])
-			if err != nil || second != e.Amount || values[4] != "RUB" || values[6] != "RUB" {
-				rowError(fmt.Errorf("поддерживаются одинаковые суммы в RUB"))
-				continue
-			}
 			if e.Kind == "transfer" {
-				e.AccountID, err = account(values[1])
+				e.Amount, err = decimalCell(values[3])
+				e.Currency = NormalizeCurrency(values[4])
+				e.ToCurrency = NormalizeCurrency(values[6])
 				if err == nil {
-					e.ToAccountID, err = account(values[2])
+					if strings.TrimSpace(values[5]) == "" && e.Currency == e.ToCurrency {
+						e.ToAmount = e.Amount
+					} else {
+						e.ToAmount, err = decimalCell(values[5])
+					}
+				}
+				if err == nil {
+					e.AccountID, err = account(values[1], e.Currency)
+				}
+				if err == nil {
+					e.ToAccountID, err = account(values[2], e.ToCurrency)
 				}
 				e.Note = values[7]
 			} else {
-				e.CategoryID, err = category(values[1], e.Kind)
+				e.Amount, err = decimalCell(values[5])
+				e.Currency = NormalizeCurrency(values[6])
+				if err == nil && (values[7] != "" || values[8] != "") {
+					original, parseErr := decimalCell(values[7])
+					if parseErr != nil || NormalizeCurrency(values[8]) != e.Currency || original != e.Amount {
+						err = fmt.Errorf("исходная валюта или сумма операции отличается от суммы счета и не может быть сохранена")
+					} else {
+						e.Original = true
+					}
+				}
 				if err == nil {
-					e.AccountID, err = account(values[2])
+					e.AccountID, err = account(values[2], e.Currency)
+				}
+				if err == nil {
+					e.CategoryID, err = category(values[1], e.Kind)
 				}
 				e.Note = values[10]
 				e.Tags = values[9]
-				if values[7] != "" || values[8] != "" {
-					original, parseErr := decimalCell(values[7])
-					if parseErr != nil || values[8] != "RUB" || original != e.Amount {
-						rowError(fmt.Errorf("неподдерживаемая валюта/сумма операции"))
-						continue
-					}
-					e.Original = true
-				}
 			}
 			if err != nil {
 				rowError(err)
@@ -249,6 +276,18 @@ func parseXLSX(data []byte, state State) (ImportProposal, error) {
 	}
 	return p, nil
 }
+func requireXLSXProposalVersion(p ImportProposal, version int) error {
+	if err := requireDataVersion(State{Entries: p.Entries}, version); err != nil {
+		return err
+	}
+	for _, command := range p.Commands {
+		if err := requireCommandDataVersion(command, version); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (a *App) importPreview(w http.ResponseWriter, r *http.Request) error {
 	u, err := a.user(r)
 	if err != nil {
@@ -257,6 +296,10 @@ func (a *App) importPreview(w http.ResponseWriter, r *http.Request) error {
 	book := r.PathValue("book")
 	s, err := a.snapshot(r.Context(), u.ID, book)
 	if err != nil {
+		return err
+	}
+	version := dataVersionFromContext(r.Context())
+	if err := requireDataVersion(s.State, version); err != nil {
 		return err
 	}
 	data, err := io.ReadAll(io.LimitReader(r.Body, (10<<20)+1))
@@ -273,6 +316,9 @@ func (a *App) importPreview(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		if applied || (p.Revision != nil && *p.Revision == s.Revision) {
+			if err := requireXLSXProposalVersion(p, version); err != nil {
+				return err
+			}
 			p.Applied = applied
 			respond(w, p)
 			return nil
@@ -282,6 +328,9 @@ func (a *App) importPreview(w http.ResponseWriter, r *http.Request) error {
 	}
 	p, err := parseXLSX(data, s.State)
 	if err != nil {
+		return err
+	}
+	if err := requireXLSXProposalVersion(p, version); err != nil {
 		return err
 	}
 	p.Revision = &s.Revision
@@ -296,6 +345,9 @@ WHERE NOT imports.applied RETURNING proposal,applied`, p.ID, book, u.ID, fingerp
 		return err
 	}
 	if err = json.Unmarshal(existing, &p); err != nil {
+		return err
+	}
+	if err := requireXLSXProposalVersion(p, version); err != nil {
 		return err
 	}
 	p.Applied = applied
@@ -333,6 +385,9 @@ func (a *App) importApply(w http.ResponseWriter, r *http.Request) error {
 	}
 	var p ImportProposal
 	if err = json.Unmarshal(raw, &p); err != nil {
+		return err
+	}
+	if err := requireXLSXProposalVersion(p, dataVersionFromContext(r.Context())); err != nil {
 		return err
 	}
 	if len(p.Errors) > 0 {
@@ -407,6 +462,14 @@ func writeXLSX(state State) ([]byte, error) {
 		}
 		return ""
 	}
+	accountCurrency := func(id string) (string, error) {
+		for _, x := range state.Accounts {
+			if x.ID == id && ValidCurrency(x.Currency) {
+				return NormalizeCurrency(x.Currency), nil
+			}
+		}
+		return "", fmt.Errorf("счет операции не найден или имеет неизвестную валюту")
+	}
 	nameCategory := func(id string) string {
 		for _, x := range state.Categories {
 			if x.ID == id {
@@ -439,27 +502,43 @@ func writeXLSX(state State) ([]byte, error) {
 			return nil, err
 		}
 		f.SetCellStyle(sheet, cell, cell, style)
-		n, _ := money(e.Amount)
-		amount := float64(n) / 100
-		values := []any{nameCategory(e.CategoryID), nameAccount(e.AccountID), amount, "RUB", amount, "RUB", "", "", e.Tags, e.Note}
+		n, err := money(e.Amount)
+		currency, currencyErr := accountCurrency(e.AccountID)
+		if err != nil || n <= 0 || currencyErr != nil || NormalizeCurrency(e.Currency) != currency {
+			return nil, fmt.Errorf("неверная сумма или валюта операции")
+		}
+		type number string
+		amount := number(moneyString(n))
+		values := []any{nameCategory(e.CategoryID), nameAccount(e.AccountID), amount, currency, amount, currency, "", "", e.Tags, e.Note}
 		if e.Original {
 			values[6] = amount
-			values[7] = "RUB"
+			values[7] = currency
 		}
 		if e.Kind == "transfer" {
-			values = []any{nameAccount(e.AccountID), nameAccount(e.ToAccountID), amount, "RUB", amount, "RUB", e.Note}
+			toCurrency, toErr := accountCurrency(e.ToAccountID)
+			toAmount := e.ToAmount
+			if toAmount == "" && currency == toCurrency {
+				toAmount = e.Amount
+			}
+			entryToCurrency := e.ToCurrency
+			if entryToCurrency == "" {
+				entryToCurrency = currency
+			}
+			to, err := money(toAmount)
+			if toErr != nil || entryToCurrency != toCurrency || err != nil || to <= 0 || (currency == toCurrency && n != to) {
+				return nil, fmt.Errorf("неверная сумма или валюта получателя перевода")
+			}
+			values = []any{nameAccount(e.AccountID), nameAccount(e.ToAccountID), amount, currency, number(moneyString(to)), toCurrency, e.Note}
 		}
 		for col, value := range values {
 			cell, _ := excelize.CoordinatesToCellName(col+2, row)
-			if text, ok := value.(string); ok {
-				if err := f.SetCellStr(sheet, cell, text); err != nil {
-					return nil, err
-				}
-			} else {
-				if err := f.SetCellValue(sheet, cell, value); err != nil {
+			if n, ok := value.(number); ok {
+				if err := f.SetCellDefault(sheet, cell, string(n)); err != nil {
 					return nil, err
 				}
 				f.SetCellStyle(sheet, cell, cell, moneyStyle)
+			} else if err := f.SetCellStr(sheet, cell, value.(string)); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -477,6 +556,9 @@ func (a *App) exportXLSX(w http.ResponseWriter, r *http.Request) error {
 	}
 	s, err := a.snapshot(r.Context(), u.ID, r.PathValue("book"))
 	if err != nil {
+		return err
+	}
+	if err := requireDataVersion(s.State, dataVersionFromContext(r.Context())); err != nil {
 		return err
 	}
 	data, err := writeXLSX(s.State)
@@ -531,6 +613,9 @@ func (a *App) localXLSX(w http.ResponseWriter, r *http.Request) error {
 		if err := validateLocalState(state); err != nil {
 			return err
 		}
+		if err := requireDataVersion(state, dataVersionFromContext(r.Context())); err != nil {
+			return err
+		}
 		file, _, err := r.FormFile("file")
 		if err != nil {
 			return bad("Выберите XLSX-файл")
@@ -544,6 +629,9 @@ func (a *App) localXLSX(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
+		if err := requireXLSXProposalVersion(proposal, dataVersionFromContext(r.Context())); err != nil {
+			return err
+		}
 		proposal.FileHash = hash(string(data))
 		respond(w, proposal)
 		return nil
@@ -552,6 +640,9 @@ func (a *App) localXLSX(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if err := validateLocalState(state); err != nil {
+		return err
+	}
+	if err := requireDataVersion(state, dataVersionFromContext(r.Context())); err != nil {
 		return err
 	}
 	data, err := writeXLSX(state)

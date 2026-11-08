@@ -8,6 +8,7 @@ import {
 } from "react";
 import * as db from "/db.js";
 import * as chat from "/chat-db.js";
+import { cents, currencyCode, formatMoney } from "/model.js";
 import { loadChatAudio, syncChat } from "/sync.js";
 import { useFinance } from "../FinanceProvider.jsx";
 import { Dialog, Icon } from "../components/ui.jsx";
@@ -34,6 +35,20 @@ import {
   legacyMessages,
   sendAssistant,
 } from "../services/assistant.js";
+
+function receiptTotal(result) {
+  if (!result.total || !result.entries?.length) return "";
+  try {
+    const currency = currencyCode(result.receiptCurrency);
+    if (
+      result.entries.some((entry) => currencyCode(entry.currency) !== currency)
+    )
+      return "";
+    return ` · итог чека ${formatMoney(cents(result.total), currency)}`;
+  } catch {
+    return "";
+  }
+}
 
 function Audio({ blob }) {
   const [url, setURL] = useState("");
@@ -502,7 +517,7 @@ function AssistantScope({ finance, onEntry }) {
           <>
             <p className="small spaced">
               {result.entries.length} операций
-              {result.total ? ` · итог чека ${result.total} ₽` : ""}
+              {receiptTotal(result)}
             </p>
             {button(
               "ai-review",
