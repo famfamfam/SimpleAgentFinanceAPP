@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { currencyCode } from "/model.js";
 import { useFinance } from "./FinanceProvider.jsx";
 import { Icon } from "./components/ui.jsx";
 import Overview from "./screens/Overview.jsx";
@@ -98,6 +99,9 @@ export default function App() {
                   .map((a) => (
                     <option value={a.id} key={a.id}>
                       {a.name}
+                      {currencyCode(a.currency) !== "RUB"
+                        ? ` · ${currencyCode(a.currency)}`
+                        : ""}
                     </option>
                   ))}
               </select>

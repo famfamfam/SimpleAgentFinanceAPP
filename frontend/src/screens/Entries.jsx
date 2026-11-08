@@ -144,6 +144,9 @@ export default function Entries({ onEntry }) {
     const code = currencyCode(entry.currency);
     totals[code] = (totals[code] || 0) + cents(entry.amount);
   }
+  const totalsText = Object.entries(totals)
+    .map(([code, total]) => formatMoney(total, code))
+    .join(" · ");
   useEffect(() => {
     setPageIndex(0);
   }, [period, filters]);
@@ -238,12 +241,8 @@ export default function Entries({ onEntry }) {
         </div>
       )}
       <p className="list-total" id="list-total">
-        Записей: {entries.length} ·{" "}
-        {Object.entries(totals).length
-          ? Object.entries(totals)
-              .map(([code, total]) => formatMoney(total, code))
-              .join(" · ")
-          : formatMoney(0, "RUB")}
+        Записей: {entries.length}
+        {totalsText ? <> · {totalsText}</> : null}
       </p>
       <section id="entries-list">
         {entries.slice(page * 100, (page + 1) * 100).map((entry) => {

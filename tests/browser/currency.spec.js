@@ -48,6 +48,11 @@ test("cross-currency transfer uses both amounts and reports separate totals", as
   await page.getByRole("button", { name: "Счета", exact: true }).click();
   await expect(page.locator("[data-catalog-id]").filter({ hasText: "Доллары" })).toContainText("100 USD");
   await expect(page.locator("[data-catalog-id]").filter({ hasText: "Основной" })).toContainText("1 000 ₽");
+
+  await page.getByRole("button", { name: "Закрыть", exact: true }).click();
+  await page.getByRole("link", { name: "Обзор", exact: true }).click();
+  await page.getByLabel("Счет обзора", { exact: true }).selectOption({ label: "Доллары · USD" });
+  await page.getByLabel("Счет обзора", { exact: true }).selectOption("");
 });
 
 test("account currency cannot be changed after creation", async ({ page, context }) => {

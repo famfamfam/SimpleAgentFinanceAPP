@@ -59,5 +59,5 @@ test('changing operation kind clears an incompatible category and transfers incl
  await expect(page.getByLabel('Категория',{exact:true})).toHaveValue('');await apply(page);await expect(page.locator('.entry')).toHaveCount(1);await expect(page.locator('.entry')).toContainText('Зарплата');
  await filters(page);await page.getByLabel('Тип операции',{exact:true}).selectOption('transfer');await expect(page.getByLabel('Категория',{exact:true})).toBeDisabled();
  await page.getByLabel('Счет',{exact:true}).selectOption({label:'Карта'});await apply(page);
- await expect(page.locator('.entry')).toHaveCount(1);await expect(page.locator('.entry')).toContainText('Перевод');await expect(page.locator('#list-total')).toHaveText(/Записей: 1.*0/);
+ await expect(page.locator('.entry')).toHaveCount(1);await expect(page.locator('.entry')).toContainText('Перевод');await expect(page.locator('#list-total')).toHaveText('Записей: 1');
 });
