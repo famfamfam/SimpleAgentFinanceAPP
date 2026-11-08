@@ -1,16 +1,34 @@
 import { test, expect } from '@playwright/test';
 import { createServer } from 'node:http';
-import { extname } from 'node:path';
+import { extname, resolve } from 'node:path';
+import { createServer as createViteServer } from 'vite';
 import { clientAsset } from './helpers/client-assets.js';
 
-test('legacy React legacy switching preserves outbox, drafts and a second open form', async ({page,context})=>{
-  let mode='legacy';
+test('Vite boots with canonical shared modules from the Go server', async ({page})=>{
+  const server=await createViteServer({configFile:resolve('frontend/vite.config.js'),server:{host:'127.0.0.1',port:0}});
+  try {
+    await server.listen();
+    const origin=`http://127.0.0.1:${server.httpServer.address().port}`;
+    const errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    const response=await page.goto(origin);
+    expect(response.status()).toBe(200);
+    await page.waitForFunction(()=>window.__financeReady);
+    expect((await page.request.get(origin+'/db.js')).status()).toBe(200);
+    await page.getByRole('button',{name:'Добавить',exact:true}).click();
+    await page.getByLabel('Сумма',{exact:true}).fill('42.50');
+    expect(errors).toEqual([]);
+  } finally { await server.close(); }
+});
+
+test('React release A B A switching preserves outbox, drafts and a second open form', async ({page,context})=>{
+  let release='a';
   const server=createServer(async(req,res)=>{
     const path=new URL(req.url,'http://localhost').pathname;
     try{
       if(path.includes('..')||path.startsWith('/api/'))throw Error();
       const file=path==='/'?'index.html':path.slice(1);
-      const content=await clientAsset(file,'switch-'+mode,mode);
+      const content=await clientAsset(file,release);
       res.setHeader('Cache-Control','no-store');
       res.setHeader('Content-Type',{'.js':'text/javascript','.css':'text/css','.html':'text/html','.png':'image/png','.svg':'image/svg+xml','.webmanifest':'application/manifest+json'}[extname(file)]||'application/octet-stream');
       res.end(content);
@@ -33,8 +51,8 @@ test('legacy React legacy switching preserves outbox, drafts and a second open f
     const before=await page.evaluate(async()=>(await import('/db.js')).load());
     const other=await context.newPage();await other.goto(origin);await other.waitForFunction(()=>window.__financeReady);
     await other.getByRole('button',{name:'Добавить',exact:true}).click();await other.getByLabel('Сумма',{exact:true}).fill('99');
-    for(const next of ['react','legacy']){
-      mode=next;
+    for(const next of ['b','a']){
+      release=next;
       await page.evaluate(async()=>{await(await navigator.serviceWorker.ready).update();});
       await expect.poll(()=>page.evaluate(async()=>!!(await navigator.serviceWorker.ready).waiting)).toBe(true);
       await page.goto(origin+'/#assistant');await page.waitForFunction(()=>window.__financeReady);

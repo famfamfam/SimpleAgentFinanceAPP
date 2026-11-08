@@ -138,6 +138,24 @@ test("background AI completion keeps an open form and offers navigation",async({
   await expect(page.locator(".entry.just-added")).toBeVisible();
 });
 
+test("receipt totals display USD, preserve legacy RUB and hide ambiguous currencies", async ({page}) => {
+  await connected(page, async route => {
+    const input = route.request().postDataJSON();
+    const entries = [{...draft(input), currency: ["USD", "mixed", "unspecified"].includes(input.text) ? "USD" : input.text === "unknown" ? "XYZ" : ""}];
+    if (input.text === "mixed") entries.push({...draft(input), currency:"RUB"});
+    await route.fulfill({json:{text:`Чек ${input.text}`, action:"review", receipt:true, total:"200.00", ...(["USD", "mixed"].includes(input.text) ? {receiptCurrency:"USD"} : input.text === "unknown" ? {receiptCurrency:"XYZ"} : {}), entries}});
+  });
+  for (const type of ["USD", "legacy", "mixed", "unspecified", "unknown"]) {
+    await page.locator("#ai-text").fill(type);
+    await page.getByRole("button", {name:"Отправить", exact:true}).click();
+    const result = page.locator(".assistant-result").filter({hasText:`Чек ${type}`});
+    await expect(result).toBeVisible();
+    if (type === "USD") { await expect(result).toContainText(/итог чека.*(?:USD|\$)/); await expect(result).not.toContainText("₽"); }
+    if (type === "legacy") await expect(result).toContainText(/итог чека.*₽/);
+    if (["mixed", "unspecified", "unknown"].includes(type)) await expect(result).not.toContainText("итог чека");
+  }
+});
+
 test("a receipt always waits for review even when the provider suggests auto-add",async({page})=>{
   await connected(page,async route=>{const input=route.request().postDataJSON();await route.fulfill({json:{text:"Чек",action:"add",entries:[draft(input)],total:"200.00"}});});
   await page.evaluate(async()=>{

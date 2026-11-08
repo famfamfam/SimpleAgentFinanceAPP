@@ -1,5 +1,11 @@
 import { useRef, useState } from "react";
-import { cents, decimal, validateEntry } from "/model.js";
+import {
+  cents,
+  currencyCode,
+  decimal,
+  formatMoney,
+  validateEntry,
+} from "/model.js";
 import { Dialog } from "../../components/ui.jsx";
 import { finishAssistant } from "../../services/assistant.js";
 
@@ -17,6 +23,9 @@ export default function Review({ saved, current, close, fail }) {
     setEntries((rows) =>
       rows.map((e, i) => (i === index ? { ...e, ...patch } : e)),
     );
+  const sameCurrency = entries.every(
+    (e) => currencyCode(e.currency) === currencyCode(entries[0]?.currency),
+  );
   const one = () =>
     setEntries((rows) => [
       {
@@ -36,6 +45,7 @@ export default function Review({ saved, current, close, fail }) {
       const normalized = entries.map((e) => ({
         ...e,
         amount: decimal(cents(e.amount)),
+        ...(e.toAmount ? { toAmount: decimal(cents(e.toAmount)) } : {}),
         note: e.note || "",
         tags: e.tags || "",
       }));
@@ -43,13 +53,25 @@ export default function Review({ saved, current, close, fail }) {
         validateEntry(e, { ...current.state, categories });
       if (
         saved.result.total &&
+        (!sameCurrency ||
+          normalized.some(
+            (e) =>
+              currencyCode(e.currency) !==
+              currencyCode(saved.result.receiptCurrency),
+          ))
+      )
+        throw Error("Валюта операций не совпадает с валютой итога чека");
+      if (
+        saved.result.total &&
         normalized.reduce((sum, e) => sum + cents(e.amount), 0) !==
           cents(saved.result.total)
       )
         throw Error(
           "Сумма строк не совпадает с итогом чека: " +
-            saved.result.total +
-            " ₽",
+            formatMoney(
+              cents(saved.result.total),
+              saved.result.receiptCurrency,
+            ),
         );
       await finishAssistant(
         { ...saved, ownerId: current.settings.userId },
@@ -73,21 +95,28 @@ export default function Review({ saved, current, close, fail }) {
       }}
     >
       <form onSubmit={submit}>
-        {saved.result.receipt && entries.length > 1 && (
-          <button
-            type="button"
-            className="secondary full"
-            data-action="receipt-one"
-            onClick={one}
-          >
-            Сохранить одной суммой
-          </button>
-        )}
+        {saved.result.receipt &&
+          entries.length > 1 &&
+          sameCurrency &&
+          (!saved.result.total ||
+            currencyCode(saved.result.receiptCurrency) ===
+              currencyCode(entries[0].currency)) && (
+            <button
+              type="button"
+              className="secondary full"
+              data-action="receipt-one"
+              onClick={one}
+            >
+              Сохранить одной суммой
+            </button>
+          )}
         <div className="receipt-lines">
           {entries.map((e, i) => (
             <div key={e.id}>
               <p>{e.note || `Операция ${i + 1}`}</p>
-              <label htmlFor={`review-amount-${i}`}>Сумма</label>
+              <label htmlFor={`review-amount-${i}`}>
+                Сумма ({currencyCode(e.currency)})
+              </label>
               <input
                 id={`review-amount-${i}`}
                 inputMode="decimal"
@@ -126,16 +155,28 @@ export default function Review({ saved, current, close, fail }) {
               <select
                 id={`review-account-${i}`}
                 value={e.accountId || ""}
-                onChange={(event) =>
-                  change(i, { accountId: event.target.value })
-                }
+                onChange={(event) => {
+                  const account = current.state.accounts.find(
+                    (a) => a.id === event.target.value,
+                  );
+                  const currency = account
+                    ? currencyCode(account.currency)
+                    : currencyCode(e.currency);
+                  change(i, {
+                    accountId: event.target.value,
+                    currency,
+                    ...(currency !== currencyCode(e.currency)
+                      ? { amount: "", toAmount: "" }
+                      : {}),
+                  });
+                }}
               >
                 <option value="">Выберите счет</option>
                 {current.state.accounts
                   .filter((x) => !x.deleted)
                   .map((x) => (
                     <option key={x.id} value={x.id}>
-                      {x.name}
+                      {x.name} ({currencyCode(x.currency)})
                     </option>
                   ))}
               </select>
@@ -145,19 +186,46 @@ export default function Review({ saved, current, close, fail }) {
                   <select
                     id={`review-to-${i}`}
                     value={e.toAccountId || ""}
-                    onChange={(event) =>
-                      change(i, { toAccountId: event.target.value })
-                    }
+                    onChange={(event) => {
+                      const account = current.state.accounts.find(
+                        (a) => a.id === event.target.value,
+                      );
+                      const toCurrency = account
+                        ? currencyCode(account.currency)
+                        : "";
+                      change(i, {
+                        toAccountId: event.target.value,
+                        toCurrency,
+                        toAmount: "",
+                      });
+                    }}
                   >
                     <option value="">Выберите счет</option>
                     {current.state.accounts
                       .filter((x) => !x.deleted)
                       .map((x) => (
                         <option key={x.id} value={x.id}>
-                          {x.name}
+                          {x.name} ({currencyCode(x.currency)})
                         </option>
                       ))}
                   </select>
+                  {e.toAccountId &&
+                    currencyCode(e.currency) !== currencyCode(e.toCurrency) && (
+                      <>
+                        <label htmlFor={`review-to-amount-${i}`}>
+                          Сумма зачисления ({currencyCode(e.toCurrency)})
+                        </label>
+                        <input
+                          id={`review-to-amount-${i}`}
+                          inputMode="decimal"
+                          required
+                          value={e.toAmount || ""}
+                          onChange={(event) =>
+                            change(i, { toAmount: event.target.value })
+                          }
+                        />
+                      </>
+                    )}
                 </>
               ) : (
                 <>

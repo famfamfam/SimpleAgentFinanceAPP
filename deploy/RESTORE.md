@@ -83,3 +83,69 @@ systemctl start finance-backup.service
 а systemd проверяет `ReadWritePaths` до запуска скрипта.
 Проверьте вход по личному ключу, книги, внешний HTTPS-адрес и состав следующего
 архива Hestia. До окончания проверки исходный архив не удаляйте.
+
+# Restore from a Hestia backup
+
+The Hestia user's User Directories archive contains `.finance-backup/finance-latest.tar`:
+a PostgreSQL dump, server `.env`, Git bundle, source and runtime revisions, checksums
+and this guide. The package contains secrets and book data; keep it out of web roots.
+A server backup does not include changes still unsent from phones.
+
+Restore only `.finance-backup` through Hestia or extract it from the archive. Do not
+restore the entire user over a working server merely to recover this application.
+Run the following as root in one shell session, replacing `financeuser` with the
+Hestia user. PostgreSQL 17 or newer is needed for the optional dump inspection.
+
+```sh
+umask 077
+hestia_user=financeuser
+work=$(mktemp -d)
+tar -xf "/home/$hestia_user/.finance-backup/finance-latest.tar" -C "$work"
+cd "$work"
+sha256sum -c SHA256SUMS
+pg_restore --list "$work/database.dump" > /dev/null
+```
+
+All checksum checks must report `OK`. The steps below require Git, Docker, Compose,
+a new `/opt/finance` and an empty database. They do not merge books. If an app is
+already running, save it separately first. Ensure that the `finance` project name,
+networks, volumes and port in `.env` do not conflict with another installation.
+
+```sh
+git clone "$work/project.bundle" /opt/finance
+cd /opt/finance
+chmod 700 /opt/finance
+git checkout --detach "$(cat "$work/runtime-revision")"
+install -m 600 "$work/environment" .env
+docker compose build api
+docker compose up -d --wait db redis
+docker compose exec -T db pg_restore -U finance -d finance --exit-on-error < "$work/database.dump"
+docker compose up -d --no-build --wait api
+docker compose exec -T api /finance healthcheck
+```
+
+Do not start the API before restoring the database. Redis starts empty, so rate and
+AI budget counters reset. Restore the domain and TLS in Hestia; if necessary, install
+`deploy/hestia/finance.tpl` and `.stpl`, replacing `__FINANCE_PORT__`, assign the
+templates only to this domain, test with `nginx -t` and reload.
+
+`revision` can be newer than `runtime-revision`; restore the former before setting
+up future backups. Add only `.finance-backup/.incoming` to the Hestia user's User
+Directories exclusions, retaining the other rules. Do not exclude `.finance-backup`
+or all User Directories.
+
+```sh
+git checkout --detach "$(cat "$work/revision")"
+install -d -m 700 /opt/finance/backups
+install -d -m 700 "/home/$hestia_user/.finance-backup"
+install -d -m 755 /etc/systemd/system/finance-backup.service.d
+install -m 644 deploy/finance-backup.service deploy/finance-backup.timer /etc/systemd/system/
+sed "s/__HESTIA_USER__/$hestia_user/g" deploy/finance-backup-hestia.conf > /etc/systemd/system/finance-backup.service.d/hestia.conf
+chmod 644 /etc/systemd/system/finance-backup.service.d/hestia.conf
+systemctl daemon-reload
+systemctl enable --now finance-backup.timer
+systemctl start finance-backup.service
+```
+
+Check recovery-key sign-in, books, external HTTPS and the next Hestia archive. Keep
+the original archive until recovery has been verified.

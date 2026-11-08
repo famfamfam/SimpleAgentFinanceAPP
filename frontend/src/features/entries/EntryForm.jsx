@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import * as db from "/db.js";
 import { sync } from "/sync.js";
-import { cents, decimal, rub, today, clock, validateEntry } from "/model.js";
+import {
+  cents,
+  decimal,
+  currencyCode,
+  formatMoney,
+  today,
+  clock,
+  validateEntry,
+} from "/model.js";
 import { useFinance } from "../../FinanceProvider.jsx";
 import { Dialog, Icon, ColoredIcon } from "../../components/ui.jsx";
 import { CatalogForm } from "../catalog/Catalog.jsx";
@@ -112,11 +120,27 @@ export default function EntryForm({ entry = {}, onClose }) {
     setError("");
     try {
       await guard();
+      const source = latest.current.state.accounts.find(
+        (a) => a.id === draft.accountId,
+      );
+      const target = latest.current.state.accounts.find(
+        (a) => a.id === draft.toAccountId,
+      );
+      const currency = currencyCode(source?.currency);
+      const toCurrency = currencyCode(target?.currency);
+      const isTransfer = draft.kind === "transfer";
       const item = {
         ...draft,
         amount: decimal(cents(draft.amount)),
-        categoryId: draft.kind === "transfer" ? "" : draft.categoryId,
-        toAccountId: draft.kind === "transfer" ? draft.toAccountId : "",
+        currency,
+        categoryId: isTransfer ? "" : draft.categoryId,
+        toAccountId: isTransfer ? draft.toAccountId : "",
+        toCurrency: isTransfer ? toCurrency : undefined,
+        toAmount: isTransfer
+          ? decimal(
+              cents(currency === toCurrency ? draft.amount : draft.toAmount),
+            )
+          : undefined,
         time: draft.time || "",
         note: draft.note || "",
         tags: draft.tags || "",
@@ -186,13 +210,18 @@ export default function EntryForm({ entry = {}, onClose }) {
       await guard();
       await writeDraft(scope.current, { draft, expanded }, "entry");
       const text = await readDraft(scope.current);
-      if (!String(text || "").trim() && (draft.amount || draft.note))
+      if (!String(text || "").trim() && (draft.amount || draft.note)) {
+        const code = currencyCode(
+          latest.current.state.accounts.find((a) => a.id === draft.accountId)
+            ?.currency,
+        );
         await writeDraft(
           scope.current,
-          `${draft.kind === "income" ? "Доход" : draft.kind === "transfer" ? "Перевод" : "Расход"} ${draft.amount ? draft.amount + " ₽" : ""} ${draft.note || ""}`
+          `${draft.kind === "income" ? "Доход" : draft.kind === "transfer" ? "Перевод" : "Расход"} ${draft.amount ? draft.amount + " " + (code === "RUB" ? "₽" : code) : ""} ${draft.note || ""}`
             .trim()
             .slice(0, 4096),
         );
+      }
       await guard();
       onClose();
       window.dispatchEvent(new Event("finance-assistant-draft"));
@@ -204,6 +233,27 @@ export default function EntryForm({ entry = {}, onClose }) {
     }
   };
   const accounts = current.state.accounts.filter((a) => !a.deleted);
+  const sourceCurrency = currencyCode(
+    current.state.accounts.find((a) => a.id === draft.accountId)?.currency,
+  );
+  const destinationCurrency = currencyCode(
+    current.state.accounts.find((a) => a.id === draft.toAccountId)?.currency,
+  );
+  const setSource = (previous, account) => {
+    const oldCurrency = currencyCode(
+      current.state.accounts.find((a) => a.id === previous.accountId)?.currency,
+    );
+    const nextCurrency = currencyCode(account?.currency);
+    return {
+      ...previous,
+      accountId: account?.id || "",
+      currency: nextCurrency,
+      amount: oldCurrency === nextCurrency ? previous.amount : "",
+      toAmount: oldCurrency === nextCurrency ? previous.toAmount : "",
+      toAccountId:
+        previous.toAccountId === account?.id ? "" : previous.toAccountId,
+    };
+  };
   const archived =
     existing &&
     (current.state.accounts.some(
@@ -221,14 +271,13 @@ export default function EntryForm({ entry = {}, onClose }) {
         initialKind={nested === "category" ? draft.kind : undefined}
         onClose={() => setNested("")}
         onSaved={(item) => {
-          setDraft((previous) => ({
-            ...previous,
-            [nested === "category"
-              ? "categoryId"
+          setDraft((previous) =>
+            nested === "category"
+              ? { ...previous, categoryId: item.id }
               : nested === "toAccount"
-                ? "toAccountId"
-                : "accountId"]: item.id,
-          }));
+                ? { ...previous, toAccountId: item.id, toAmount: "" }
+                : setSource(previous, item),
+          );
           setNested("");
         }}
       />
@@ -237,7 +286,8 @@ export default function EntryForm({ entry = {}, onClose }) {
     return (
       <Dialog title="Архивная операция" onClose={close}>
         <p>
-          {draft.date} · {rub(cents(draft.amount))}
+          {draft.date} ·{" "}
+          {formatMoney(cents(draft.amount), currencyCode(draft.currency))}
         </p>
         <p className="small spaced">{draft.note}</p>
         <p className="small spaced">
@@ -291,20 +341,28 @@ export default function EntryForm({ entry = {}, onClose }) {
         name="accountId"
         value={draft.accountId || ""}
         onChange={(e) =>
-          setDraft((previous) => ({
-            ...previous,
-            accountId: e.target.value,
-            toAccountId:
-              previous.toAccountId === e.target.value
-                ? ""
-                : previous.toAccountId,
-          }))
+          setDraft((previous) =>
+            setSource(
+              previous,
+              accounts.find((a) => a.id === e.target.value),
+            ),
+          )
         }
       >
         <option value="">Выберите счет</option>
         {accounts.map((a) => (
-          <option key={a.id} value={a.id}>
+          <option
+            key={a.id}
+            value={a.id}
+            disabled={
+              existing &&
+              currencyCode(a.currency) !== currencyCode(entry.currency)
+            }
+          >
             {a.name}
+            {currencyCode(a.currency) !== "RUB"
+              ? ` · ${currencyCode(a.currency)}`
+              : ""}
           </option>
         ))}
       </select>
@@ -338,7 +396,7 @@ export default function EntryForm({ entry = {}, onClose }) {
           ))}
         </div>
         <label htmlFor="entry-amount" className="entry-amount-label">
-          Сумма, ₽
+          Сумма, {sourceCurrency === "RUB" ? "₽" : sourceCurrency}
         </label>
         <div className="amount-entry">
           <input
@@ -393,7 +451,13 @@ export default function EntryForm({ entry = {}, onClose }) {
               id="entry-to"
               name="toAccountId"
               value={draft.toAccountId || ""}
-              onChange={(e) => set("toAccountId", e.target.value)}
+              onChange={(e) =>
+                setDraft((previous) => ({
+                  ...previous,
+                  toAccountId: e.target.value,
+                  toAmount: "",
+                }))
+              }
             >
               <option value="">Выберите счет</option>
               {accounts
@@ -401,9 +465,28 @@ export default function EntryForm({ entry = {}, onClose }) {
                 .map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.name}
+                    {currencyCode(a.currency) !== "RUB"
+                      ? ` · ${currencyCode(a.currency)}`
+                      : ""}
                   </option>
                 ))}
             </select>
+            {draft.toAccountId && sourceCurrency !== destinationCurrency && (
+              <>
+                <label htmlFor="entry-to-amount">
+                  Получено, {destinationCurrency}
+                </label>
+                <input
+                  id="entry-to-amount"
+                  name="toAmount"
+                  inputMode="decimal"
+                  required
+                  autoComplete="off"
+                  value={draft.toAmount || ""}
+                  onChange={(e) => set("toAmount", e.target.value)}
+                />
+              </>
+            )}
           </>
         ) : (
           <>

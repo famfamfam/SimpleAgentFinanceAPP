@@ -1,5 +1,12 @@
 import { useState } from "react";
-import { cents, rub, summarize, periodEntries, colors } from "/model.js";
+import {
+  cents,
+  currencyCode,
+  formatMoney,
+  summarizeByCurrency,
+  periodEntries,
+  colors,
+} from "/model.js";
 import { useFinance } from "../FinanceProvider.jsx";
 import { Icon, ColoredIcon } from "../components/ui.jsx";
 import Period from "../components/Period.jsx";
@@ -7,11 +14,25 @@ import Period from "../components/Period.jsx";
 export default function Overview({ onEntry }) {
   const { current, period, filters, setFilters } = useFinance();
   const [ringKind, setRingKind] = useState("expense");
+  const [currency, setCurrency] = useState("RUB");
   const entries = periodEntries(current.state.entries, period, filters.account);
-  const totals = summarize(current.state, entries);
+  const summary = summarizeByCurrency(current.state, entries);
+  const codes = Object.keys(summary.totals);
+  const selectedCurrency = codes.includes(currency)
+    ? currency
+    : codes[0] || "RUB";
+  const totals = summary.totals[selectedCurrency] || {
+    income: 0,
+    expense: 0,
+    categories: {},
+  };
+  const rub = (value) => formatMoney(value, selectedCurrency);
   const groups = new Map();
   for (const entry of entries)
-    if (entry.kind === ringKind)
+    if (
+      entry.kind === ringKind &&
+      currencyCode(entry.currency) === selectedCurrency
+    )
       groups.set(
         entry.categoryId,
         (groups.get(entry.categoryId) || 0) + cents(entry.amount),
@@ -65,6 +86,21 @@ export default function Overview({ onEntry }) {
       </div>
       <section className="overview-chart-panel">
         <Period shortcuts />
+        {codes.length > 1 && (
+          <label>
+            Валюта
+            <select
+              value={selectedCurrency}
+              onChange={(e) => setCurrency(e.target.value)}
+            >
+              {codes.map((code) => (
+                <option key={code} value={code}>
+                  {code}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <div className="overview-ring">
           <div
             className="expense-chart"

@@ -7,7 +7,7 @@
     "build": "vite build --config frontend/vite.config.js",
     "format": "prettier --write \"frontend/src/**/*.{js,jsx,css}\" frontend/vite.config.js",
     "format:check": "prettier --check \"frontend/src/**/*.{js,jsx,css}\" frontend/vite.config.js",
-    "test": "node --test tests/model.test.js",
+    "test": "node --test tests/model.test.js tests/model-currency.test.js",
     "test:e2e": "playwright test",
     "test:all": "npm run test && npm run test:e2e"
   },

@@ -1,9 +1,10 @@
 param(
     [ValidatePattern('^(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9._-]*$')]
-    [string]$Server = 'root@82.25.190.128'
+    [string]$Server = ''
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not $Server) { throw 'Specify the deployment server with -Server' }
 $root = Split-Path $PSScriptRoot -Parent
 Push-Location $root
 try {

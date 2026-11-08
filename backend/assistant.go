@@ -40,17 +40,18 @@ type AssistantTurn struct {
 	Content string `json:"content"`
 }
 type AssistantOutput struct {
-	Text        string             `json:"text"`
-	Entries     []Entry            `json:"entries"`
-	Receipt     bool               `json:"receipt"`
-	Total       string             `json:"total,omitempty"`
-	Usage       any                `json:"usage,omitempty"`
-	Action      string             `json:"action,omitempty"`
-	Question    *AssistantQuestion `json:"question,omitempty"`
-	Transcript  string             `json:"transcript,omitempty"`
-	MessageID   string             `json:"messageId,omitempty"`
-	CompletedAt time.Time          `json:"completedAt,omitzero"`
-	Category    *AssistantCategory `json:"category,omitempty"`
+	Text            string             `json:"text"`
+	Entries         []Entry            `json:"entries"`
+	Receipt         bool               `json:"receipt"`
+	Total           string             `json:"total,omitempty"`
+	ReceiptCurrency string             `json:"receiptCurrency,omitempty"`
+	Usage           any                `json:"usage,omitempty"`
+	Action          string             `json:"action,omitempty"`
+	Question        *AssistantQuestion `json:"question,omitempty"`
+	Transcript      string             `json:"transcript,omitempty"`
+	MessageID       string             `json:"messageId,omitempty"`
+	CompletedAt     time.Time          `json:"completedAt,omitzero"`
+	Category        *AssistantCategory `json:"category,omitempty"`
 }
 type AssistantCategory struct {
 	ID         string `json:"id"`
@@ -67,7 +68,8 @@ type AssistantChoice struct {
 	CategoryID string `json:"categoryId"`
 }
 
-const systemPrompt = `Ты помощник учета финансов. Кратко отвечай по-русски. Данные книги и выбранная дата переданы в контексте. Только RUB.
+const systemPrompt = `Ты помощник учета финансов. Кратко отвечай по-русски. Данные книги и выбранная дата переданы в контексте. Валюты счетов указаны в каталоге.
+Для каждой операции указывай currency счета, для перевода также toCurrency и toAmount. Межвалютный перевод требует обе реальные суммы; курсы не выдумывай. Если валюта или сумма списания неоднозначна, уточни. Сумма покупки в другой валюте не равна автоматически сумме списания со счета. Не складывай разные валюты; receiptTotal указывай только с receiptCurrency и только для одной валюты.
 Если пользователь сообщает понятные расходы/доходы/перевод, вызови prepare_transactions. Суммы десятичными строками без округления. Если дата не названа, используй дату ввода из контекста, не дату отправки. Если пользователь назвал время, передай его в time (HH:mm); иначе используй timeOfInput из контекста. Не выдумывай время, если timeOfInput отсутствует. Если счет не указан, используй выбранный счет. Используй только реальные ID из каталога. Не создавай категории. Если категория или сумма неоднозначна, задай короткий вопрос либо оставь categoryId пустым для ручного выбора. Не утверждай, что сохранил запись: tool готовит черновик для приложения.
 Для статистики всегда используй get_summary, для поиска find_transactions. Не считай итог по странице поиска. Не выдумывай суммы. Не запрашивай всю историю. Периоды включают обе даты. Для новых операций выбирай только действующие счета и категории.
 При фото чека подготовь одну или несколько операций и итог чека в receiptTotal. Учитывай скидки. Не выдумывай неразборчивые строки. Чек всегда проверяет пользователь; tool не сохраняет его автоматически.
@@ -192,6 +194,16 @@ func (a *App) assistant(w http.ResponseWriter, r *http.Request) error {
 		if fingerprint != previousHash {
 			return bad("Запрос с этим ID уже существует")
 		}
+		var archived AssistantOutput
+		if err = json.Unmarshal(cached, &archived); err != nil {
+			return err
+		}
+		if err = requireAssistantDataVersion(archived, dataVersionFromContext(r.Context())); err != nil {
+			return err
+		}
+		if err = requireAssistantBookVersion(r.Context(), tx, book); err != nil {
+			return err
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(cached)
 		return nil
@@ -205,6 +217,12 @@ func (a *App) assistant(w http.ResponseWriter, r *http.Request) error {
 		err = tx.QueryRow(r.Context(), `SELECT reply.body->'result',original.transcript FROM chat_messages reply JOIN chat_messages original ON original.user_id=reply.user_id AND original.book_id=reply.book_id AND original.id=$4 WHERE reply.user_id=$1 AND reply.book_id=$2 AND reply.id=$3 AND NOT reply.deleted AND NOT original.deleted`, u.ID, book, derivedID(in.ID, 100), in.ID).Scan(&cached, &transcript)
 		if err == nil {
 			if err = json.Unmarshal(cached, &archived); err != nil {
+				return err
+			}
+			if err = requireAssistantDataVersion(archived, dataVersionFromContext(r.Context())); err != nil {
+				return err
+			}
+			if err = requireAssistantBookVersion(r.Context(), tx, book); err != nil {
 				return err
 			}
 			archived.Transcript = transcript
@@ -234,7 +252,7 @@ func (a *App) assistant(w http.ResponseWriter, r *http.Request) error {
 	if in.ContextMode == "explicit" && in.Audio != "" {
 		props["transcript"] = map[string]string{"type": "string", "description": "Распознанная фраза целиком, если доступна"}
 	}
-	tools := []any{toolDefinition("get_summary", "Точные итоги за период", props, []string{}), toolDefinition("find_transactions", "До 30 подходящих операций", props, []string{}), toolDefinition("prepare_transactions", "Подготовить операции для сохранения", map[string]any{"entries": map[string]any{"type": "array", "maxItems": 50, "items": map[string]any{"type": "object", "properties": map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"expense", "income", "transfer"}}, "amount": map[string]string{"type": "string"}, "accountId": map[string]string{"type": "string"}, "toAccountId": map[string]string{"type": "string"}, "categoryId": map[string]string{"type": "string"}, "date": map[string]string{"type": "string"}, "time": map[string]string{"type": "string", "description": "Локальное время HH:mm: названное пользователем или timeOfInput"}, "note": map[string]string{"type": "string"}}, "required": []string{"kind", "amount", "accountId", "date"}}}, "receiptTotal": map[string]string{"type": "string"}}, []string{"entries"})}
+	tools := []any{toolDefinition("get_summary", "Точные итоги за период", props, []string{}), toolDefinition("find_transactions", "До 30 подходящих операций", props, []string{}), toolDefinition("prepare_transactions", "Подготовить операции для сохранения", map[string]any{"entries": map[string]any{"type": "array", "maxItems": 50, "items": map[string]any{"type": "object", "properties": map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"expense", "income", "transfer"}}, "amount": map[string]string{"type": "string"}, "currency": map[string]string{"type": "string", "description": "Валюта исходного счета"}, "toAmount": map[string]string{"type": "string", "description": "Фактическая сумма зачисления"}, "toCurrency": map[string]string{"type": "string", "description": "Валюта счета получателя"}, "accountId": map[string]string{"type": "string"}, "toAccountId": map[string]string{"type": "string"}, "categoryId": map[string]string{"type": "string"}, "date": map[string]string{"type": "string"}, "time": map[string]string{"type": "string", "description": "Локальное время HH:mm: названное пользователем или timeOfInput"}, "note": map[string]string{"type": "string"}}, "required": []string{"kind", "amount", "accountId", "date"}}}, "receiptTotal": map[string]string{"type": "string"}, "receiptCurrency": map[string]string{"type": "string"}}, []string{"entries"})}
 	if in.Mode == "auto" {
 		parameters := tools[2].(map[string]any)["function"].(map[string]any)["parameters"].(map[string]any)
 		properties := parameters["properties"].(map[string]any)
@@ -242,14 +260,14 @@ func (a *App) assistant(w http.ResponseWriter, r *http.Request) error {
 		question := map[string]any{"type": "object", "properties": map[string]any{"text": map[string]string{"type": "string"}, "categoryIds": map[string]any{"type": "array", "maxItems": 3, "items": map[string]string{"type": "string"}}}, "required": []string{"text", "categoryIds"}}
 		tools = append(tools, toolDefinition("ask_clarification", "Уточнить сумму, дату или категорию перед сохранением", map[string]any{"entries": properties["entries"], "question": question, "transcript": properties["transcript"]}, []string{"question"}))
 		if in.ContextMode == "explicit" {
-			tools = append(tools, toolDefinition("prepare_category", "Предложить создание категории; сохраняет только пользователь. entries — зависимые операции, categoryId для новой категории оставить пустым", map[string]any{"name": map[string]string{"type": "string"}, "kind": map[string]any{"type": "string", "enum": []string{"expense", "income"}}, "entries": properties["entries"], "receiptTotal": properties["receiptTotal"], "transcript": properties["transcript"]}, []string{"name", "kind"}))
+			tools = append(tools, toolDefinition("prepare_category", "Предложить создание категории; сохраняет только пользователь. entries — зависимые операции, categoryId для новой категории оставить пустым", map[string]any{"name": map[string]string{"type": "string"}, "kind": map[string]any{"type": "string", "enum": []string{"expense", "income"}}, "entries": properties["entries"], "receiptTotal": properties["receiptTotal"], "receiptCurrency": properties["receiptCurrency"], "transcript": properties["transcript"]}, []string{"name", "kind"}))
 		}
 	}
 	accounts := []map[string]string{}
 	categories := []map[string]string{}
 	for _, account := range s.State.Accounts {
 		if !account.Deleted {
-			accounts = append(accounts, map[string]string{"id": account.ID, "name": account.Name})
+			accounts = append(accounts, map[string]string{"id": account.ID, "name": account.Name, "currency": NormalizeCurrency(account.Currency)})
 		}
 	}
 	for _, category := range s.State.Categories {
@@ -435,10 +453,11 @@ func (a *App) assistant(w http.ResponseWriter, r *http.Request) error {
 				}
 			case "prepare_transactions", "ask_clarification":
 				var draft struct {
-					Entries    []Entry `json:"entries"`
-					Total      string  `json:"receiptTotal"`
-					Transcript string  `json:"transcript"`
-					Question   struct {
+					Entries         []Entry `json:"entries"`
+					Total           string  `json:"receiptTotal"`
+					ReceiptCurrency string  `json:"receiptCurrency"`
+					Transcript      string  `json:"transcript"`
+					Question        struct {
 						Text        string   `json:"text"`
 						CategoryIDs []string `json:"categoryIds"`
 					} `json:"question"`
@@ -516,6 +535,10 @@ func (a *App) assistant(w http.ResponseWriter, r *http.Request) error {
 					}
 				}
 				if draft.Total != "" {
+					if !receiptCurrencyMatches(draft.ReceiptCurrency, output.Entries) || (output.Total != "" && output.ReceiptCurrency != NormalizeCurrency(draft.ReceiptCurrency)) {
+						return apiError{502, "Уточните валюту итога чека и каждой операции"}
+					}
+					output.ReceiptCurrency = NormalizeCurrency(draft.ReceiptCurrency)
 					total, err := money(draft.Total)
 					if err != nil || total <= 0 {
 						return apiError{502, "Помощник указал неверный итог чека"}
@@ -535,10 +558,11 @@ func (a *App) assistant(w http.ResponseWriter, r *http.Request) error {
 					return apiError{502, "Неизвестная функция помощника"}
 				}
 				var draft struct {
-					Name    string  `json:"name"`
-					Kind    string  `json:"kind"`
-					Entries []Entry `json:"entries"`
-					Total   string  `json:"receiptTotal"`
+					Name            string  `json:"name"`
+					Kind            string  `json:"kind"`
+					Entries         []Entry `json:"entries"`
+					Total           string  `json:"receiptTotal"`
+					ReceiptCurrency string  `json:"receiptCurrency"`
 				}
 				if json.Unmarshal([]byte(call.Function.Arguments), &draft) != nil || !validName(draft.Name) || (draft.Kind != "expense" && draft.Kind != "income") || len(draft.Entries) > 50 {
 					return apiError{502, "Помощник вернул неверную категорию"}
@@ -578,6 +602,10 @@ func (a *App) assistant(w http.ResponseWriter, r *http.Request) error {
 					output.Text = "Такая категория уже есть. Использовать её?"
 				}
 				if draft.Total != "" {
+					if !receiptCurrencyMatches(draft.ReceiptCurrency, output.Entries) || (output.Total != "" && output.ReceiptCurrency != NormalizeCurrency(draft.ReceiptCurrency)) {
+						return apiError{502, "Уточните валюту итога чека и каждой операции"}
+					}
+					output.ReceiptCurrency = NormalizeCurrency(draft.ReceiptCurrency)
 					total, err := money(draft.Total)
 					if err != nil || total <= 0 {
 						return apiError{502, "Помощник указал неверный итог чека"}
@@ -591,8 +619,19 @@ func (a *App) assistant(w http.ResponseWriter, r *http.Request) error {
 			messages = append(messages, map[string]any{"role": "tool", "tool_call_id": call.ID, "content": string(jsonBytes(toolResult))})
 		}
 	}
+	if output.Action == "add" && assistantNeedsCurrencyReview(s.State) {
+		// shortcut: require review in multi-currency books until amount provenance can be verified.
+		output.Action = "review"
+		output.Text = "Проверьте суммы и валюты перед сохранением"
+	}
 	if output.Text == "" {
 		output.Text = "Запрос слишком сложный. Уточните период или разделите его на части"
+	}
+	if err = requireAssistantDataVersion(output, dataVersionFromContext(r.Context())); err != nil {
+		return err
+	}
+	if err = requireAssistantBookVersion(r.Context(), tx, book); err != nil {
+		return err
 	}
 	if !knownCost {
 		usageTotal.Cost = nil
@@ -617,6 +656,48 @@ func (a *App) assistant(w http.ResponseWriter, r *http.Request) error {
 	}
 	respond(w, output)
 	return nil
+}
+
+func requireAssistantBookVersion(ctx context.Context, tx pgx.Tx, book string) error {
+	if dataVersionFromContext(ctx) >= 4 {
+		return nil
+	}
+	var found int
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM books WHERE id=$1 FOR UPDATE`, book).Scan(&found); err != nil {
+		return err
+	}
+	return requireLockedBookDataVersion(ctx, tx, book)
+}
+
+func requireAssistantDataVersion(output AssistantOutput, version int) error {
+	if err := requireDataVersion(State{Entries: output.Entries}, version); err != nil {
+		return err
+	}
+	if version < 4 && NormalizeCurrency(output.ReceiptCurrency) != "RUB" {
+		return clientUpdateRequired()
+	}
+	return nil
+}
+
+func assistantNeedsCurrencyReview(s State) bool {
+	for _, account := range s.Accounts {
+		if NormalizeCurrency(account.Currency) != "RUB" {
+			return true
+		}
+	}
+	return false
+}
+
+func receiptCurrencyMatches(currency string, entries []Entry) bool {
+	if !ValidCurrency(currency) {
+		return false
+	}
+	for _, e := range entries {
+		if !ValidCurrency(e.Currency) || NormalizeCurrency(e.Currency) != NormalizeCurrency(currency) {
+			return false
+		}
+	}
+	return true
 }
 
 func validVoiceWAV(raw []byte) bool {

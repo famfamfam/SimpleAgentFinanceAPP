@@ -14,6 +14,14 @@ cat > "$fixture/bin/getent" <<'EOF'
 #!/bin/sh
 printf '%s:x:1000:1000::/home/%s:/bin/sh\n' "$FIXTURE_USER" "$FIXTURE_USER"
 EOF
+cat > "$fixture/bin/date" <<'EOF'
+#!/bin/sh
+case "$*" in
+  '-u +%Y%m%d-%H%M%S') printf '20261107-120000\n' ;;
+  '-u +%Y%m%dT%H%M%SZ') printf '20261107T120000Z\n' ;;
+  *) exit 1 ;;
+esac
+EOF
 cat > "$fixture/bin/docker" <<'EOF'
 #!/bin/sh
 set -eu

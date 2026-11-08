@@ -63,7 +63,7 @@ export function initialState() {
 export function cents(value) {
   const s = String(value).trim().replace(",", ".");
   if (!/^-?(0|[1-9]\d{0,8})(\.\d{1,2})?$/.test(s))
-    throw Error("Сумма до 999 999 999,99 ₽, с точностью до копеек");
+    throw Error("Сумма до 999 999 999,99, не больше двух знаков после запятой");
   const [whole, fraction = ""] = s.replace("-", "").split(".");
   return (
     (Number(whole) * 100 + Number((fraction + "00").slice(0, 2))) *
@@ -74,15 +74,21 @@ export function decimal(n) {
   if (!Number.isSafeInteger(n)) throw Error("Слишком большая сумма");
   return `${n < 0 ? "-" : ""}${Math.floor(Math.abs(n) / 100)}.${String(Math.abs(n) % 100).padStart(2, "0")}`;
 }
-const currency = new Intl.NumberFormat("ru-RU", {
-  style: "currency",
-  currency: "RUB",
-  maximumFractionDigits: 2,
-  minimumFractionDigits: 0,
-});
-export function rub(value) {
-  return currency.format(value / 100);
+export const currencies = ["RUB", "USD", "EUR", "CNY", "GBP", "CHF", "GEL", "TRY", "AED", "KZT", "BYN", "UAH"];
+export function currencyCode(value) {
+  const code = value == null || value === "" ? "RUB" : value;
+  if (!currencies.includes(code)) throw Error("Неподдерживаемая валюта");
+  return code;
 }
+const currencyFormats = new Map();
+export function formatMoney(value, code = "RUB") {
+  code = currencyCode(code);
+  if (!currencyFormats.has(code)) currencyFormats.set(code, new Intl.NumberFormat("ru-RU", {
+    style: "currency", currency: code, currencyDisplay: code === "RUB" ? "symbol" : "code", maximumFractionDigits: 2, minimumFractionDigits: 0,
+  }));
+  return currencyFormats.get(code).format(value / 100);
+}
+export function rub(value) { return formatMoney(value, "RUB"); }
 export function clock() {
   const now = new Date();
   return `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
@@ -171,29 +177,46 @@ export const escapeHTML = (value) =>
         c
       ],
   );
-export function summarize(state, entries) {
-  const balances = Object.fromEntries(
-    state.accounts.map((a) => [a.id, cents(a.opening)]),
-  );
-  let income = 0,
-    expense = 0;
-  const categories = {};
+export function summarizeByCurrency(state, entries) {
+  const accounts = Object.fromEntries(state.accounts.map(a => [a.id, a]));
+  const balances = Object.fromEntries(state.accounts.map(a => [a.id, cents(a.opening)]));
+  const totals = {};
+  const group = code => totals[code] ||= { income: 0, expense: 0, categories: {} };
+  for (const a of state.accounts) if (!a.deleted) group(currencyCode(a.currency));
   for (const e of entries) {
     if (e.deleted) continue;
-    const n = cents(e.amount);
+    const source = accounts[e.accountId];
+    if (!source) throw Error("Счет операции недоступен");
+    const code = currencyCode(source.currency);
+    if (currencyCode(e.currency) !== code) throw Error("Валюта операции не совпадает с валютой счета");
+    const n = cents(e.amount), total = group(code);
     if (e.kind === "income") {
-      income += n;
-      balances[e.accountId] = (balances[e.accountId] || 0) + n;
+      total.income += n;
+      balances[e.accountId] += n;
     } else if (e.kind === "expense") {
-      expense += n;
-      balances[e.accountId] = (balances[e.accountId] || 0) - n;
-      categories[e.categoryId] = (categories[e.categoryId] || 0) + n;
-    } else {
-      balances[e.accountId] = (balances[e.accountId] || 0) - n;
-      balances[e.toAccountId] = (balances[e.toAccountId] || 0) + n;
-    }
+      total.expense += n;
+      balances[e.accountId] -= n;
+      total.categories[e.categoryId] = (total.categories[e.categoryId] || 0) + n;
+    } else if (e.kind === "transfer") {
+      const target = accounts[e.toAccountId];
+      if (!target) throw Error("Счет перевода недоступен");
+      const targetCode = currencyCode(target.currency);
+      if ((e.toCurrency ? currencyCode(e.toCurrency) !== targetCode : code !== targetCode) || (code !== targetCode && !e.toAmount))
+        throw Error("Проверьте сумму и валюту зачисления");
+      const credited = cents(e.toAmount || e.amount);
+      if (n <= 0 || credited <= 0 || (code === targetCode && credited !== n))
+        throw Error("Проверьте сумму зачисления");
+      balances[e.accountId] -= n;
+      balances[e.toAccountId] += credited;
+    } else throw Error("Неверный тип операции");
   }
-  return { income, expense, balances, categories };
+  return { balances, totals };
+}
+export function summarize(state, entries) {
+  const { balances, totals } = summarizeByCurrency(state, entries);
+  const codes = Object.keys(totals);
+  if (codes.length > 1) throw Error("Выберите валюту для итогов");
+  return { balances, ...(totals[codes[0]] || { income: 0, expense: 0, categories: {} }) };
 }
 export function validateEntry(e, state) {
   if (cents(e.amount) <= 0) throw Error("Сумма должна быть больше нуля");
@@ -206,14 +229,24 @@ export function validateEntry(e, state) {
     throw Error("Проверьте дату");
   if (e.time && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(e.time))
     throw Error("Укажите время в формате ЧЧ:ММ");
-  if (!state.accounts.some((a) => a.id === e.accountId && !a.deleted))
-    throw Error("Выберите счет");
+  const source = state.accounts.find(a => a.id === e.accountId && !a.deleted);
+  if (!source) throw Error("Выберите счет");
+  const sourceCode = currencyCode(source.currency);
+  if (currencyCode(e.currency) !== sourceCode) throw Error("Валюта операции не совпадает с валютой счета");
+  const previous = e.id && state.entries?.find(item => item.id === e.id);
+  if (previous && currencyCode(previous.currency) !== sourceCode)
+    throw Error("Нельзя изменить валюту существующей операции");
   if (e.kind === "transfer") {
-    if (
-      e.accountId === e.toAccountId ||
-      !state.accounts.some((a) => a.id === e.toAccountId && !a.deleted)
-    )
-      throw Error("Выберите другой счет перевода");
+    const target = state.accounts.find(a => a.id === e.toAccountId && !a.deleted);
+    if (e.accountId === e.toAccountId || !target) throw Error("Выберите другой счет перевода");
+    const targetCode = currencyCode(target.currency);
+    if (e.toCurrency ? currencyCode(e.toCurrency) !== targetCode : sourceCode !== targetCode) throw Error("Валюта зачисления не совпадает с валютой счета");
+    if (sourceCode !== targetCode && !e.toAmount) throw Error("Укажите сумму зачисления");
+    const targetAmount = cents(e.toAmount || e.amount);
+    if (targetAmount <= 0 || (sourceCode === targetCode && targetAmount !== cents(e.amount)))
+      throw Error("Проверьте сумму зачисления");
+  } else if (e.toAmount || e.toCurrency || e.toAccountId) {
+    throw Error("Второй счет и сумма допустимы только у перевода");
   } else if (
     !state.categories.some(
       (c) => c.id === e.categoryId && c.kind === e.kind && !c.deleted,
@@ -225,17 +258,13 @@ export function validateEntry(e, state) {
 }
 
 export function entrySignature(entry) {
+  const currency = currencyCode(entry.currency);
+  const transfer = entry.kind === "transfer";
+  const toCurrency = transfer ? (entry.toCurrency ? currencyCode(entry.toCurrency) : currency) : "";
+  const toAmount = transfer && (entry.toAmount || (currency === toCurrency && entry.amount));
   return [
-    "kind",
-    "amount",
-    "accountId",
-    "toAccountId",
-    "categoryId",
-    "date",
-    "time",
-    "note",
-    "tags",
-  ]
-    .map((key) => key === "amount" ? decimal(cents(entry.amount)) : entry[key] || "")
-    .join("\0");
+    entry.kind || "", decimal(cents(entry.amount)), currency, entry.accountId || "",
+    entry.toAccountId || "", toCurrency, toAmount ? decimal(cents(toAmount)) : "",
+    entry.categoryId || "", entry.date || "", entry.time || "", entry.note || "", entry.tags || "",
+  ].join("\0");
 }

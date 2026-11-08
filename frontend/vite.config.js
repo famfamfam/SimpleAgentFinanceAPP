@@ -27,6 +27,8 @@ export default defineConfig({
     react(),
   ],
   server: {
+    // Shared modules are proxied, not files Vite can pre-transform locally.
+    preTransformRequests: false,
     proxy: {
       "^/(api|mcp)(/|$)": proxy,
       "^/(db|chat-db|sync|model|icons|release)\\.js$": proxy,

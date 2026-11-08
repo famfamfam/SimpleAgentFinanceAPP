@@ -32,7 +32,7 @@ if ($global:failure -eq 'build') { throw 'build failed' }
         begin { $lines = [Collections.Generic.List[string]]::new() }
         process { if ($null -ne $line) { $lines.Add($line) } }
         end {
-        if ($server -ne 'root@82.25.190.128') { throw 'SSH used the wrong server' }
+        if ($server -ne 'root@finance.example.org') { throw 'SSH used the wrong server' }
         $command = if ($remote -eq 'sh -s') { $lines -join "`n" } else { $remote }
         if (($command -match 'git merge-base|install.sh') -and $remote -ne 'sh -s') {
             throw 'Multiline SSH scripts must use stdin so shell quotes survive Windows argument parsing'
@@ -64,13 +64,17 @@ if ($global:failure -eq 'build') { throw 'build failed' }
         }
     }
     function global:scp {
-        if ($args[0] -ne 'releases/finance-release.tar.gz' -or $args[1] -ne 'root@82.25.190.128:/opt/finance/tmp/deploy.ABCDE12345/release.tar.gz') {
+        if ($args[0] -ne 'releases/finance-release.tar.gz' -or $args[1] -ne 'root@finance.example.org:/opt/finance/tmp/deploy.ABCDE12345/release.tar.gz') {
             throw 'SCP used the wrong release path or server'
         }
         $global:calls.Add('upload')
         $global:LASTEXITCODE = if ($global:failure -eq 'upload') { 1 } else { 0 }
     }
     $deploy = Join-Path $testRoot 'scripts/Deploy.ps1'
+    $global:calls = [Collections.Generic.List[string]]::new()
+    $failed = $false
+    try { & $deploy } catch { $failed = $true }
+    if (-not $failed -or $global:calls.Count -ne 0) { throw 'Missing server must be rejected before any deployment step' }
     foreach ($case in @(
         @{ name = 'successful deployment skips a required step'; failure = ''; expected = 'history,preflight,vet,go-test,js-test,build,stage,upload,install' },
         @{ name = 'unsafe server is used despite failed preflight'; failure = 'preflight'; expected = 'history,preflight' },
@@ -85,7 +89,7 @@ if ($global:failure -eq 'build') { throw 'build failed' }
         $global:calls = [Collections.Generic.List[string]]::new()
         $global:failure = $case.failure
         $failed = $false
-        try { & $deploy } catch { $failed = $true }
+        try { & $deploy -Server 'root@finance.example.org' } catch { $failed = $true }
         if ($failed -ne [bool]$case.failure -or ($global:calls -join ',') -ne $case.expected) {
             throw "$($case.name): failed=$failed, calls=$($global:calls -join ',')"
         }
