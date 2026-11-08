@@ -48,11 +48,13 @@ test("period export includes both kinds, transfers and pending local data", asyn
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Выгрузить XLSX", exact: true }).click(); await download;
   expect(await page.evaluate(() => window.exportedState.entries.map(e => e.kind).sort())).toEqual(["expense", "income", "transfer"]);
-  await page.getByLabel("Счет обзора", { exact:true }).selectOption({label:"Второй"});
+  await expect(page.locator("dialog")).toHaveCount(0); // пока модал открыт, страница inert и change до React не доходит
+  await page.getByLabel("Счет обзора", { exact: true }).selectOption({label:"Второй"});
   await choosePeriod(page, "range", "2026-01-01", "2026-01-31");
   const scopedDownload = page.waitForEvent("download");
   await page.getByRole("button", { name:"Выгрузить XLSX", exact:true }).click(); await scopedDownload;
   expect(await page.evaluate(() => window.exportedState.entries.map(e=>e.kind))).toEqual(["transfer"]);
+  await expect(page.locator("dialog")).toHaveCount(0); // тот же race: ждём закрытия модала второго экспорта
   await page.getByLabel("Счет обзора", { exact:true }).selectOption("");
   await page.getByRole("link", { name: "Операции", exact: true }).click();
   await expect(page.locator(".entry")).toHaveCount(3);
