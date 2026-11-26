@@ -868,6 +868,27 @@ h3 {
 .chat-message .message-body {
   white-space: pre-wrap;
 }
+.message-markdown {
+  white-space: normal;
+  overflow-x: auto;
+}
+.message-markdown > * + * {
+  margin-top: 0.75em;
+}
+.message-markdown p {
+  white-space: pre-line;
+}
+.message-markdown pre {
+  overflow-x: auto;
+}
+.message-markdown table {
+  border-collapse: collapse;
+}
+.message-markdown th,
+.message-markdown td {
+  border: 1px solid var(--line);
+  padding: 4px 8px;
+}
 .message-meta {
   display: flex;
   align-items: center;
