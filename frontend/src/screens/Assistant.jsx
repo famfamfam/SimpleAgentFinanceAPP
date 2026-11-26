@@ -6,6 +6,8 @@ import {
   useRef,
   useState,
 } from "react";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { t, getLocale, translateFileError } from "/i18n.js";
 import * as db from "/db.js";
 import * as chat from "/chat-db.js";
@@ -683,7 +685,19 @@ function AssistantScope({ finance, onEntry }) {
                       },
                     )}
                   <div className="message-body">
-                    <p>{answer(m)}</p>
+                    {m.role === "assistant" ? (
+                      <div className="message-markdown">
+                        <Markdown
+                          remarkPlugins={[remarkGfm]}
+                          skipHtml
+                          components={{ img: ({ alt }) => alt }}
+                        >
+                          {answer(m) || ""}
+                        </Markdown>
+                      </div>
+                    ) : (
+                      <p>{answer(m)}</p>
+                    )}
                     {m.audio && (
                       <>
                         <span className="small">
