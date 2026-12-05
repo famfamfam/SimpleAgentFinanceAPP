@@ -59,13 +59,13 @@ test("AI queue changes are atomic across enqueue, completion and cancellation", 
   expect(result).toEqual({ queue: ["request 3"], results: [["ready", true], ["second", false]], rejected: true });
 });
 
-test("AI retries stop after three failures and the user can retry or cancel", async ({ page }) => {
+test("AI keeps retrying transient failures until delivered without manual retry", async ({ page }) => {
   let calls = 0;
   await page.route("**/api/**", async route => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/assistant")) {
       calls++;
-      await route.fulfill({ status: calls <= 3 ? 502 : 200, json: calls <= 3 ? { error: "Провайдер временно недоступен" } : { text: "Готово", entries: [] } });
+      await route.fulfill({ status: calls <= 5 ? 502 : 200, json: calls <= 5 ? { error: "Провайдер временно недоступен" } : { text: "Готово", entries: [] } });
     } else if (path.endsWith("/sync")) await route.fulfill({ json: { revision: 1, state: initialState(), results: [] } });
     else if (path === "/api/me") await route.fulfill({ json: { user: { id: "test-user", nickname: "Тест" }, books: [], aiAvailable: true } });
     else await route.fulfill({ json: [] });
@@ -80,25 +80,80 @@ test("AI retries stop after three failures and the user can retry or cancel", as
   await page.getByRole("link", { name: "Помощник", exact: true }).click();
   await page.locator("#ai-text").fill("Кофе 250");
   await page.getByRole("button", { name: /Отправить/ }).click();
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; attempt <= 5; attempt++) {
     await expect.poll(() => page.evaluate(async () => ((await (await import("/db.js")).meta("ai-queue")) || [])[0]?.attempts)).toBe(attempt);
-    if (attempt < 3) {
-      await page.evaluate(async () => {
-        const db = await import("/db.js"), item = (await db.meta("ai-queue"))[0];
-        await db.editAI(item.input.id, item.bookId, { retryAt: 0 });
-        window.dispatchEvent(new Event("online"));
-      });
-    }
+    expect(await page.evaluate(async () => ((await (await import("/db.js")).meta("ai-queue")) || [])[0]?.paused)).toBe(false);
+    await page.evaluate(async () => {
+      const db = await import("/db.js"), item = (await db.meta("ai-queue"))[0];
+      await db.editAI(item.input.id, item.bookId, { retryAt: 0 });
+      window.dispatchEvent(new Event("online"));
+    });
   }
-  expect(calls).toBe(3);
+  await expect(page.locator(".assistant-result")).toContainText("Готово");
+  expect(calls).toBe(6);
+  expect(await page.evaluate(async () => (await (await import("/db.js")).meta("ai-queue")).length)).toBe(0);
+});
+
+test("AI pauses on a permanent error and manual retry delivers", async ({ page }) => {
+  let calls = 0, fixed = false;
+  await page.route("**/api/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/assistant")) {
+      calls++;
+      await route.fulfill(fixed ? { json: { text: "Готово", entries: [] } } : { status: 400, json: { error: "Некорректный запрос" } });
+    } else if (path.endsWith("/sync")) await route.fulfill({ json: { revision: 1, state: initialState(), results: [] } });
+    else if (path === "/api/me") await route.fulfill({ json: { user: { id: "test-user", nickname: "Тест" }, books: [], aiAvailable: true } });
+    else await route.fulfill({ json: [] });
+  });
+  await page.goto("/");
+  await page.waitForFunction(() => window.__financeReady);
+  await page.evaluate(async () => {
+    const db = await import("/db.js"), settings = await db.meta("settings");
+    await db.setMeta("settings", { ...settings, connected: true, userId: "test-user" });
+  });
+  await page.reload();
+  await page.getByRole("link", { name: "Помощник", exact: true }).click();
+  await page.locator("#ai-text").fill("Кофе 250");
+  await page.getByRole("button", { name: /Отправить/ }).click();
+  await expect.poll(() => page.evaluate(async () => ((await (await import("/db.js")).meta("ai-queue")) || [])[0]?.attempts)).toBe(1);
   expect(await page.evaluate(async () => (await (await import("/db.js")).meta("ai-queue"))[0].paused)).toBe(true);
+  expect(calls).toBe(1);
   await page.reload();
   await expect(page.getByRole("button", { name: "Повторить", exact: true })).toBeVisible();
-  expect(calls).toBe(3);
+  expect(calls).toBe(1);
+  fixed = true;
   await page.getByRole("button", { name: "Повторить", exact: true }).click();
   await expect(page.locator(".assistant-result")).toContainText("Готово");
-  expect(calls).toBe(4);
+  expect(calls).toBe(2);
   expect(await page.evaluate(async () => (await (await import("/db.js")).meta("ai-queue")).length)).toBe(0);
+});
+
+test("AI honors a budget Retry-After without pausing", async ({ page }) => {
+  await page.route("**/api/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/assistant")) await route.fulfill({ status: 429, headers: { "Retry-After": "3600" }, json: { error: "Дневной лимит расходов на помощника исчерпан. Повторите завтра" } });
+    else if (path.endsWith("/sync")) await route.fulfill({ json: { revision: 1, state: initialState(), results: [] } });
+    else if (path === "/api/me") await route.fulfill({ json: { user: { id: "test-user", nickname: "Тест" }, books: [], aiAvailable: true } });
+    else await route.fulfill({ json: [] });
+  });
+  await page.goto("/");
+  await page.waitForFunction(() => window.__financeReady);
+  await page.evaluate(async () => {
+    const db = await import("/db.js"), settings = await db.meta("settings");
+    await db.setMeta("settings", { ...settings, connected: true, userId: "test-user" });
+  });
+  await page.reload();
+  await page.getByRole("link", { name: "Помощник", exact: true }).click();
+  await page.locator("#ai-text").fill("Кофе 250");
+  await page.getByRole("button", { name: /Отправить/ }).click();
+  await expect.poll(() => page.evaluate(async () => ((await (await import("/db.js")).meta("ai-queue")) || [])[0]?.attempts)).toBe(1);
+  const item = await page.evaluate(async () => {
+    const row = ((await (await import("/db.js")).meta("ai-queue")) || [])[0];
+    return { paused: row.paused, delay: row.retryAt - Date.now() };
+  });
+  expect(item.paused).toBe(false);
+  expect(item.delay).toBeGreaterThanOrEqual(3500000);
+  expect(item.delay).toBeLessThanOrEqual(3600000);
 });
 
 async function connected(page, answer) {
