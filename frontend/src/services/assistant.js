@@ -344,14 +344,12 @@ async function processQueue() {
         const attempts = (item.attempts || 0) + 1;
         await editQueued(settings, item.input.id, {
           attempts,
-          paused:
-            [400, 401, 403, 413, 422].includes(error.status) ||
-            attempts >= 3 ||
-            error.retryAfter >= 3600,
+          // Transient errors retry until delivered or cancelled; cap the backoff so delays stay bounded.
+          paused: [400, 401, 403, 413, 422].includes(error.status),
           retryAt:
             Date.now() +
             Math.max(
-              30000 * 2 ** (attempts - 1),
+              Math.min(30000 * 2 ** (attempts - 1), 300000),
               (error.retryAfter || 0) * 1000,
             ),
           error: error.message || "Не удалось отправить запрос",
