@@ -11,7 +11,7 @@ if ($global:failure -eq 'build') { throw 'build failed' }
     function global:git {
         $global:calls.Add('history')
         $global:LASTEXITCODE = 0
-        'ee1de37e8f58b1329ac54eadac88fcb7085d308f'
+        if ($global:historyOutput) { $global:historyOutput } else { 'ee1de37e8f58b1329ac54eadac88fcb7085d308f' }
     }
     function global:go {
         $step = if ($args[0] -eq 'vet') { 'vet' } else { 'go-test' }
@@ -45,6 +45,7 @@ if ($global:failure -eq 'build') { throw 'build failed' }
         if ($LASTEXITCODE -ne 0) { throw 'Remote shell command has invalid syntax' }
         if ($command -match 'git merge-base') {
             $step = 'preflight'
+            $global:preflight = $command
             foreach ($required in @('git status --porcelain', 'docker compose config -q', 'com.docker.compose.project.working_dir', 'docker compose ps -q api', '/opt/finance', 'COMPOSE_PROJECT_NAME=finance')) {
                 if (-not $command.Contains($required)) { throw "Preflight is missing $required" }
             }
@@ -98,6 +99,21 @@ if ($global:failure -eq 'build') { throw 'build failed' }
     $failed = $false
     try { & $deploy -Server '-oProxyCommand=bad' } catch { $failed = $true }
     if (-not $failed -or $global:calls.Count -ne 0) { throw 'Invalid server was not rejected' }
+    $global:historyOutput = @('ee1de37e8f58b1329ac54eadac88fcb7085d308f', '3545d6d5ae2b3bbab7d0cd4ead1078a6ee36f5a1')
+    $global:calls = [Collections.Generic.List[string]]::new()
+    $global:failure = ''
+    $failed = $false
+    try { & $deploy -Server 'root@finance.example.org' } catch { $failed = $true }
+    if ($failed -or ($global:calls -join ',') -ne 'history,preflight,vet,go-test,js-test,build,stage,upload,install') { throw 'Merged two-root history must still deploy' }
+    foreach ($root in $global:historyOutput) {
+        if (-not $global:preflight.Contains($root)) { throw 'Preflight must check every local root' }
+    }
+    $global:historyOutput = @('not-a-hash')
+    $global:calls = [Collections.Generic.List[string]]::new()
+    $failed = $false
+    try { & $deploy -Server 'root@finance.example.org' } catch { $failed = $true }
+    if (-not $failed -or ($global:calls -join ',') -ne 'history') { throw 'Invalid history output was not rejected before deployment steps' }
+    $global:historyOutput = $null
     Write-Host 'Deployment script tests passed.'
 } finally {
     Remove-Item -LiteralPath $testRoot -Recurse -Force

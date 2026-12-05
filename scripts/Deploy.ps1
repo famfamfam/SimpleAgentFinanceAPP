@@ -8,13 +8,18 @@ if (-not $Server) { throw 'Specify the deployment server with -Server' }
 $root = Split-Path $PSScriptRoot -Parent
 Push-Location $root
 try {
+    # A merged history can have several roots; the server checkout must share at least one.
     $initial = @(git rev-list --max-parents=0 HEAD)
-    if ($LASTEXITCODE -ne 0 -or $initial.Count -ne 1 -or $initial[0] -cnotmatch '^[a-f0-9]{40}$') { throw 'Cannot identify the project history' }
+    if ($LASTEXITCODE -ne 0 -or $initial.Count -eq 0 -or @($initial | Where-Object { $_ -cnotmatch '^[a-f0-9]{40}$' }).Count) { throw 'Cannot identify the project history' }
     $preflight = @"
 set -eu
 cd /opt/finance
 test -d .git && test -f .env
-git merge-base --is-ancestor $($initial[0]) HEAD
+shared=0
+for root in $($initial -join ' '); do
+    if git merge-base --is-ancestor "`$root" HEAD; then shared=1; fi
+done
+test "`$shared" = 1
 test -z "`$(git status --porcelain)"
 export COMPOSE_PROJECT_NAME=finance
 docker compose config -q
