@@ -1,4 +1,4 @@
-# SimpleAgentFinanceAPP (SAFA)
+# Финансы
 
 [English](README.en.md)
 
