@@ -60,7 +60,8 @@ test("leaving the assistant stops recording and releases microphone tracks", asy
 test("a recorder start failure releases the microphone", async ({ page }) => {
   await localAssistant(page);
   await page.evaluate(() => {
-    if (!navigator.mediaDevices) Object.defineProperty(navigator, "mediaDevices", { value: {}, configurable: true });
+    // Linux WebKit can discard overrides on the native mediaDevices wrapper.
+    Object.defineProperty(navigator, "mediaDevices", { value: {}, configurable: true });
     navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [{ stop: () => window.trackReleased = true }] });
     window.MediaRecorder = class { start() { throw new DOMException("Codec unavailable", "NotSupportedError"); } };
   });
