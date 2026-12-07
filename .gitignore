@@ -1,4 +1,5 @@
-# Local plans and private reference files
+# Local instructions, plans and private reference files
+/AGENTS.md
 /docs/
 /.claude/
 /.real-review/
